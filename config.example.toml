@@ -1,0 +1,7 @@
+# The magpie gateway to watch. The key is read-only (magpie gateway-key
+# add <name> --read-only): it spends nothing, reaches no model.
+base_url = "https://your-magpie-gateway.example.com"
+key = "sk-magpie-your-read-only-key"
+
+# Seconds a cache line may age before it is hidden.
+stale_after_s = 20
