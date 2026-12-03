@@ -16,16 +16,26 @@ Either way a `connect` is the liveness probe, and only this uid's processes are 
 
 ## What the line shows
 
+The line is the gateway's own phase, untranslated, then the details the patched feed carries:
+
 ```text
-route                              no try out at a vendor yet
-holding: sensenova/glm-5.3          at a vendor, nothing back yet
-streaming: sensenova/glm-5.3 · 2.3k      content is coming
-retry: trae-cn/deepseek-v4          last try failed, the next is out
+started · 0 bytes
+attempt: sensenova/glm-5.3 · 0 bytes
+responding: sensenova/glm-5.3 · 12345 bytes ~ 234 tok · ttft 1.9s
+attempt_done: trae-cn/deepseek · 22011 bytes ~ 480 tok · attempt 2 · fallback · ttft 0.8s · error: quota used up
+done: sensenova/glm-5.3 · 12345 bytes ~ 234 tok · ttft 1.9s
+dropped: sensenova/glm-5.3 · 12345 bytes ~ 234 tok · ttft 1.9s
 ```
+
+- the byte count is always shown; the token estimate joins it once the gateway has learned a rate for that provider/model;
+- `attempt`/`fallback` appear only once a retry has happened;
+- `ttft` is the time to the first content byte;
+- `error` is the last try's error text, truncated at `error_max_chars` characters (0 keeps all of it);
+- a finished request keeps its line (`done`/`dropped`) until the session's next request replaces it.
 
 The tool targets this deployment's patched gateway
 ([cli-tools/magpie](https://github.com/zydou/cli-tools/tree/main/magpie)):
-the route-events feed there tells each route's session and streams a `route_progress` event with the reply's running bytes / estimated tokens, and the token count comes from that event. There is no fallback for an unpatched gateway — it tells no session, so the map stays empty and the status item stays blank. That is the honest answer when the two versions don't match.
+the route-events feed there tells each route's session, the try's error text, and streams a `route_progress` event with the reply's running bytes / estimated tokens. There is no fallback for an unpatched gateway — it tells no session, so the map stays empty and the status item stays blank. That is the honest answer when the two versions don't match.
 
 ## Setup
 
@@ -41,7 +51,7 @@ $EDITOR ~/.config/magpie-status/config.toml
 magpie-status ensure    # start the daemon
 ```
 
-ccline's config (`~/.claude/ccline/config.toml`) keeps the `cmd` metric as it was — the bare command reads stdin and prints the line, like the bash script before it. The staleness window: the daemon hides every line once it has heard nothing (heartbeat included) for `stale_after_s` (20 s default), so an unreachable gateway leaves a blank item, never a stale one.
+ccline's config (`~/.claude/ccline/config.toml`) keeps the `cmd` metric as it was — the bare command reads stdin and prints the line, like the bash script before it. A line stays after its request ends; a dead daemon is told by the failed socket connect, so a dead one leaves a blank item and a live one keeps the last state.
 
 ## Platforms
 

@@ -1,22 +1,24 @@
 //! The text of one session's line, from the feed's routes.
 //!
-//! The daemon keeps each session's route and re-renders its line on every
-//! change; what the line shows is the same shape the bash script drew,
-//! with the patch's addition the bash script could never have: the
-//! reply's running token count while it streams.
+//! The line leads with the gateway's own phase, untranslated, then what
+//! the patch tells: the byte count always, the estimated tokens once the
+//! gateway has learned a rate, the attempt and fallback only once a retry
+//! has happened, the time to first content, and the last try's error.
+//! A finished request keeps its line: it stays until the session's next
+//! request replaces it.
 //!
 //! ```text
-//! route                      no try out at a vendor yet
-//! holding: sensenova/glm-5.3  at a vendor, nothing back yet
-//! streaming: sensenova/glm-5.3 · 2.3k   content is coming
-//! retry: trae-cn/deepseek      last try failed, the next is out
+//! started · 0 bytes
+//! attempt: sensenova/glm-5.3 · 0 bytes
+//! responding: sensenova/glm-5.3 · 12345 bytes ~ 234 tok · ttft 1.9s
+//! attempt_done: trae-cn/deepseek · 22011 bytes ~ 480 tok · attempt 2 · fallback · ttft 0.8s · error: quota used up
+//! done: sensenova/glm-5.3 · 12345 bytes ~ 234 tok · ttft 1.9s
 //! ```
 
 use serde::Deserialize;
 
-/// One route as the patched gateway tells it, cut to what the line shows:
-/// which session, which vendor/model, the phase, and — while content
-/// streams — the running totals.
+/// One route as the patched gateway tells it: which session, the phase,
+/// the last try's vendor/model, its error, and the running totals.
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct Route {
@@ -27,48 +29,58 @@ pub struct Route {
     pub bytes: i64,
     #[serde(rename = "estTok")]
     pub est_tok: i64,
+    pub attempt: i64,
+    pub fallback: bool,
+    #[serde(rename = "ttft_ms")]
+    pub ttft_ms: i64,
+    pub error: String,
 }
 
 impl Route {
-    /// The line's text. `None` when the route is done or dropped: the
-    /// session leaves the active set entirely.
-    pub fn line(&self) -> Option<String> {
+    /// The line's text: `<phase>[: <provider/model>] · N bytes[ ~ T tok]
+    /// [· attempt N · fallback][· ttft Xs][· error: <text>]`.
+    /// `error_max_chars` truncates the error text, 0 for none.
+    pub fn line(&self, error_max_chars: usize) -> String {
         let who = if self.provider.is_empty() || self.model.is_empty() {
             String::new()
         } else {
             format!("{}/{}", self.provider, self.model)
         };
-        let text = match self.phase.as_str() {
-            "started" => "route".to_string(),
-            "attempt" => with_who("holding", &who),
-            "responding" => {
-                let base = with_who("streaming", &who);
-                let extra = if self.est_tok > 0 {
-                    Some(fmt_tokens(self.est_tok))
-                } else if self.bytes > 0 {
-                    Some(fmt_bytes(self.bytes))
-                } else {
-                    None
-                };
-                match extra {
-                    Some(e) => format!("{base} · {e}"),
-                    None => base,
-                }
-            }
-            "attempt_done" => with_who("retry", &who),
-            "done" | "dropped" => return None,
-            _ => with_who("holding", &who),
+        let mut text = if who.is_empty() {
+            self.phase.clone()
+        } else {
+            format!("{}: {who}", self.phase)
         };
-        Some(text)
+        text.push_str(&format!(" · {} bytes", self.bytes));
+        if self.est_tok > 0 {
+            text.push_str(&format!(" ~ {} tok", fmt_tokens(self.est_tok)));
+        }
+        if self.attempt > 1 {
+            text.push_str(&format!(" · attempt {}", self.attempt));
+        }
+        if self.fallback {
+            text.push_str(" · fallback");
+        }
+        if self.ttft_ms > 0 {
+            text.push_str(&format!(" · ttft {:.1}s", self.ttft_ms as f64 / 1000.0));
+        }
+        if !self.error.is_empty() {
+            text.push_str(" · error: ");
+            text.push_str(&truncate(&self.error, error_max_chars));
+        }
+        text
     }
 }
 
-fn with_who(word: &str, who: &str) -> String {
-    if who.is_empty() {
-        word.to_string()
-    } else {
-        format!("{word}: {who}")
+/// The first `max` characters of `s`, ending in "…" when cut; `max` 0
+/// keeps the whole text.
+fn truncate(s: &str, max: usize) -> String {
+    if max == 0 || s.chars().count() <= max {
+        return s.to_string();
     }
+    let mut out: String = s.chars().take(max).collect();
+    out.push('…');
+    out
 }
 
 /// 1234 → "1.2k", 43008 → "43k", 1400 → "1.4k" (one decimal, dropped
@@ -93,14 +105,6 @@ fn fmt_tokens(t: i64) -> String {
     }
 }
 
-fn fmt_bytes(b: i64) -> String {
-    if b < 1024 {
-        format!("{b}B")
-    } else {
-        fmt_tokens(b) + "B"
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,12 +117,13 @@ mod tests {
     }
 
     #[test]
-    fn phases_render() {
-        assert_eq!(route("started").line().unwrap(), "route");
-        assert_eq!(route("attempt").line().unwrap(), "holding");
-        assert_eq!(route("attempt_done").line().unwrap(), "retry");
-        assert!(route("done").line().is_none());
-        assert!(route("dropped").line().is_none());
+    fn every_phase_renders_raw() {
+        assert_eq!(route("started").line(0), "started · 0 bytes");
+        assert_eq!(route("attempt").line(0), "attempt · 0 bytes");
+        assert_eq!(route("responding").line(0), "responding · 0 bytes");
+        assert_eq!(route("attempt_done").line(0), "attempt_done · 0 bytes");
+        assert_eq!(route("done").line(0), "done · 0 bytes");
+        assert_eq!(route("dropped").line(0), "dropped · 0 bytes");
     }
 
     #[test]
@@ -126,23 +131,49 @@ mod tests {
         let mut r = route("attempt");
         r.provider = "sensenova".into();
         r.model = "glm-5.3".into();
-        assert_eq!(r.line().unwrap(), "holding: sensenova/glm-5.3");
+        assert_eq!(r.line(0), "attempt: sensenova/glm-5.3 · 0 bytes");
     }
 
     #[test]
-    fn streaming_shows_progress() {
+    fn bytes_stay_and_tokens_join() {
         let mut r = route("responding");
         r.provider = "p".into();
         r.model = "m".into();
-        r.est_tok = 1234;
-        assert_eq!(r.line().unwrap(), "streaming: p/m · 1.2k");
-        // no rate learned yet (estTok 0): the bytes stand in
-        r.est_tok = 0;
-        r.bytes = 4096;
-        assert_eq!(r.line().unwrap(), "streaming: p/m · 4.1kB");
-        // nothing counted at all: the word alone
-        r.bytes = 0;
-        assert_eq!(r.line().unwrap(), "streaming: p/m");
+        r.bytes = 123;
+        assert_eq!(r.line(0), "responding: p/m · 123 bytes");
+        r.est_tok = 50;
+        assert_eq!(r.line(0), "responding: p/m · 123 bytes ~ 50 tok");
+        r.est_tok = 2300;
+        assert_eq!(r.line(0), "responding: p/m · 123 bytes ~ 2.3k tok");
+    }
+
+    #[test]
+    fn attempt_and_fallback_only_on_retry() {
+        let mut r = route("attempt");
+        r.attempt = 1;
+        assert_eq!(r.line(0), "attempt · 0 bytes");
+        r.phase = "attempt_done".into();
+        r.attempt = 2;
+        r.fallback = true;
+        r.ttft_ms = 820;
+        assert_eq!(
+            r.line(0),
+            "attempt_done · 0 bytes · attempt 2 · fallback · ttft 0.8s"
+        );
+    }
+
+    #[test]
+    fn the_error_is_told_and_truncated() {
+        let mut r = route("attempt_done");
+        r.error = "quota used up".into();
+        assert_eq!(r.line(0), "attempt_done · 0 bytes · error: quota used up");
+        assert_eq!(r.line(8), "attempt_done · 0 bytes · error: quota us…");
+        // a text within the limit is kept whole
+        r.error = "denied".into();
+        assert_eq!(r.line(8), "attempt_done · 0 bytes · error: denied");
+        // multibyte text is cut by characters, not bytes
+        r.error = "供应商拒绝了这个请求".into();
+        assert_eq!(r.line(3), "attempt_done · 0 bytes · error: 供应商…");
     }
 
     #[test]

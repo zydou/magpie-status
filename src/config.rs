@@ -9,10 +9,8 @@ use std::path::PathBuf;
 pub struct Config {
     pub base_url: String,
     pub key: String,
-    /// Seconds a cache line may age before the daemon is considered
-    /// gone and the line hidden. The SSE heartbeat is 15 s; a healthy
-    /// stream refreshes at least that often.
-    pub stale_after_s: u64,
+    /// Characters of a try's error text the line keeps, 0 for all of it.
+    pub error_max_chars: usize,
 }
 
 impl Config {
@@ -41,15 +39,15 @@ impl Config {
         if key.is_empty() {
             return Err("config.toml: key is required — a read-only gateway key (magpie gateway-key add <name> --read-only)".into());
         }
-        let stale_after_s = v
-            .get("stale_after_s")
+        let error_max_chars = v
+            .get("error_max_chars")
             .and_then(|x| x.as_integer())
-            .map(|x| x.max(3) as u64)
-            .unwrap_or(20);
+            .map(|x| x.max(0) as usize)
+            .unwrap_or(0);
         Ok(Config {
             base_url,
             key,
-            stale_after_s,
+            error_max_chars,
         })
     }
 }

@@ -1,8 +1,11 @@
 //! The daemon's feed loop: one SSE connection, every session's line kept
 //! in memory.
 //!
-//! The state is one map — session id → its line's text — rebuilt from a
-//! snapshot on every (re)connect and moved by each event after it. The
+//! The state is one map — session id → its line's text — seeded from a
+//! snapshot on every (re)connect and moved by each event after it. A
+//! session's line stays after its request ends: `done` and `dropped` are
+//! lines of their own, and nothing is removed until the session's next
+//! request replaces it. The
 //! gateway this targets carries the route-events patch (cli-tools/magpie):
 //! every event names the session, and a streaming reply's running totals
 //! come as `route_progress` events. There is no unpatched fallback: an
@@ -18,7 +21,7 @@ use crate::sse;
 use std::collections::HashMap;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Reconnect backoff: 1 s doubling to 60 s, reset by a cycle that heard
 /// anything (a healthy stream delivers at least the 15 s heartbeat).
@@ -45,8 +48,6 @@ pub fn run_daemon() -> ExitCode {
     };
     let state = Arc::new(Mutex::new(State {
         sessions: HashMap::new(),
-        last_heard: Instant::now(),
-        stale_after_s: cfg.stale_after_s,
     }));
     ipc::spawn_server(listener, Arc::clone(&state));
     logging::log(
@@ -79,7 +80,6 @@ impl Feed {
         loop {
             // fresh config each cycle: a rotated key never needs a restart
             if let Ok(c) = Config::load(&config::config_dir()) {
-                self.state.lock().unwrap().stale_after_s = c.stale_after_s;
                 self.cfg = c;
             }
             if self.cycle(&http) {
@@ -113,11 +113,12 @@ impl Feed {
         self.cursor = snap.cursor;
         {
             let mut st = self.state.lock().unwrap();
-            st.sessions.clear();
+            // no clear: a session whose request ended while the stream
+            // was down keeps its last line, and the snapshot only adds
+            // the requests still going now
             for r in &snap.routes {
-                track(&mut st.sessions, r);
+                track(&mut st.sessions, r, self.cfg.error_max_chars);
             }
-            st.last_heard = Instant::now();
         }
         let mut stream = match http.open_stream(&self.cfg.base_url, &self.cfg.key, &self.cursor) {
             Ok(s) => s,
@@ -129,31 +130,23 @@ impl Feed {
             }
         };
         let state = &self.state;
+        let max = self.cfg.error_max_chars;
         let mut heard = false;
         stream.run(&mut |r: &Route| {
             heard = true;
-            let mut st = state.lock().unwrap();
-            track(&mut st.sessions, r);
-            st.last_heard = Instant::now();
+            track(&mut state.lock().unwrap().sessions, r, max);
         });
         heard
     }
 }
 
-/// Move one session's line: a going route sets it, a done or dropped one
-/// (line() None) removes it. A route without a session is not tracked.
-fn track(sessions: &mut HashMap<String, String>, r: &Route) {
+/// Move one session's line: every phase, `done` and `dropped` included,
+/// is the line that stays. A route without a session is not tracked.
+fn track(sessions: &mut HashMap<String, String>, r: &Route, error_max_chars: usize) {
     if r.session.is_empty() {
         return;
     }
-    match r.line() {
-        Some(text) => {
-            sessions.insert(r.session.clone(), text);
-        }
-        None => {
-            sessions.remove(&r.session);
-        }
-    }
+    sessions.insert(r.session.clone(), r.line(error_max_chars));
 }
 
 #[cfg(test)]
@@ -169,19 +162,20 @@ mod tests {
     }
 
     #[test]
-    fn a_session_follows_its_route() {
+    fn a_session_follows_its_route_and_keeps_the_last_line() {
         let mut sessions = HashMap::new();
-        track(&mut sessions, &route("attempt", "s1"));
-        track(&mut sessions, &route("responding", "s1"));
-        assert_eq!(sessions["s1"], "streaming");
-        track(&mut sessions, &route("done", "s1"));
-        assert!(sessions.is_empty());
+        track(&mut sessions, &route("attempt", "s1"), 0);
+        assert_eq!(sessions["s1"], "attempt · 0 bytes");
+        track(&mut sessions, &route("responding", "s1"), 0);
+        assert_eq!(sessions["s1"], "responding · 0 bytes");
+        track(&mut sessions, &route("done", "s1"), 0);
+        assert_eq!(sessions["s1"], "done · 0 bytes");
     }
 
     #[test]
     fn a_route_without_a_session_is_ignored() {
         let mut sessions = HashMap::new();
-        track(&mut sessions, &route("attempt", ""));
+        track(&mut sessions, &route("attempt", ""), 0);
         assert!(sessions.is_empty());
     }
 }

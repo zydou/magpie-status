@@ -12,17 +12,13 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// What the daemon keeps: every session's line, and when the feed last
-/// said anything (the 15 s heartbeat counts, so a healthy stream is never
-/// stale). A query older than `stale_after_s` answers empty: the gateway
-/// has been unreachable and nothing stays on the bar from a turn already
-/// over.
+/// What the daemon keeps: every session's line. A finished request keeps
+/// its line until the session's next request replaces it; a dead daemon
+/// is told by a failed connect, not by aged lines.
 pub struct State {
     pub sessions: HashMap<String, String>,
-    pub last_heard: Instant,
-    pub stale_after_s: u64,
 }
 
 /// Per-user, so two accounts on one machine never meet. `MAGPIE_STATUS_SOCKET`
@@ -131,10 +127,8 @@ pub fn spawn_server(endpoint: Endpoint, state: Arc<Mutex<State>>) {
             match (cmd.next(), cmd.next()) {
                 (Some("S"), Some(session)) => {
                     let st = state.lock().unwrap();
-                    if st.last_heard.elapsed() <= Duration::from_secs(st.stale_after_s) {
-                        if let Some(text) = st.sessions.get(session) {
-                            reply = text.clone();
-                        }
+                    if let Some(text) = st.sessions.get(session) {
+                        reply = text.clone();
                     }
                 }
                 (Some("P"), _) => reply = std::process::id().to_string(),
@@ -196,8 +190,8 @@ fn request(cmd: &str) -> Option<String> {
     Some(out.trim_end_matches('\n').to_string())
 }
 
-/// The bare command's whole read: its session's line, if the daemon has
-/// one and isn't stale. None when the daemon is gone or knows nothing.
+/// The bare command's whole read: its session's line. None when the
+/// daemon is gone or knows nothing of the session.
 pub fn line(session: &str) -> Option<String> {
     let text = request(&format!("S {session}"))?;
     (!text.is_empty()).then_some(text)
@@ -329,13 +323,17 @@ mod tests {
         };
         let endpoint = serve().unwrap();
         let state = Arc::new(Mutex::new(State {
-            sessions: HashMap::from([("s1".to_string(), "streaming · 2.3k".to_string())]),
-            last_heard: Instant::now(),
-            stale_after_s: 20,
+            sessions: HashMap::from([(
+                "s1".to_string(),
+                "responding: p/m · 123 bytes ~ 50 tok".to_string(),
+            )]),
         }));
         spawn_server(endpoint, state);
 
-        assert_eq!(line("s1").as_deref(), Some("streaming · 2.3k"));
+        assert_eq!(
+            line("s1").as_deref(),
+            Some("responding: p/m · 123 bytes ~ 50 tok")
+        );
         assert_eq!(line("nope"), None);
         assert!(pid().is_some());
         assert!(logs().is_some());

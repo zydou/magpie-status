@@ -3,5 +3,6 @@
 base_url = "https://your-magpie-gateway.example.com"
 key = "sk-magpie-your-read-only-key"
 
-# Seconds a cache line may age before it is hidden.
-stale_after_s = 20
+# Characters of a failed try's error text the status line keeps; 0 keeps
+# all of it. The line is cut with "…" when it is longer.
+error_max_chars = 0
