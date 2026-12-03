@@ -1,6 +1,4 @@
-//! Configuration and the two state the tool keeps: the session id in
-//! Claude Code's status JSON, and the directories the daemon and the bare
-//! command share.
+//! Configuration, and the session id in Claude Code's status JSON.
 
 use std::path::PathBuf;
 
@@ -56,36 +54,7 @@ impl Config {
     }
 }
 
-/// The state dir: the daemon's cache, lock and log. /run/user by
-/// preference (tmpfs, gone at logout, never a shared /tmp), /tmp with
-/// the uid by fallback for an environment without it (a spawned
-/// daemon, a cron's). The fallback is NOT the bash script's directory:
-/// that dir holds its transcript markers, and this tool never reads or
-/// writes them.
-pub fn state_dir() -> PathBuf {
-    if let Ok(x) = std::env::var("XDG_RUNTIME_DIR") {
-        if !x.is_empty() {
-            return PathBuf::from(x).join("magpie-status");
-        }
-    }
-    if let Some(run) = runtime_by_uid() {
-        return run.join("magpie-status");
-    }
-    PathBuf::from("/tmp").join(format!("magpie-status-{}", uid()))
-}
-
-/// /run/user/<uid> for this process's uid, when the env didn't say.
-fn runtime_by_uid() -> Option<PathBuf> {
-    let p = format!("/run/user/{}", uid());
-    let meta = std::fs::metadata(&p).ok()?;
-    if meta.is_dir() {
-        Some(PathBuf::from(p))
-    } else {
-        None
-    }
-}
-
-/// The config dir, beside the state (a config is read fresh each loop).
+/// The config dir (a config is read fresh each loop).
 pub fn config_dir() -> PathBuf {
     if let Ok(x) = std::env::var("MAGPIE_STATUS_CONFIG_DIR") {
         if !x.is_empty() {
@@ -106,7 +75,7 @@ fn home() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("/"))
 }
 
-fn uid() -> u32 {
+pub fn uid() -> u32 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| {

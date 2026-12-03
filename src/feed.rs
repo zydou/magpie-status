@@ -1,42 +1,38 @@
-//! The daemon's feed loop: one SSE connection, every session's line in
-//! one shared cache.
+//! The daemon's feed loop: one SSE connection, every session's line kept
+//! in memory.
 //!
 //! The state is one map — session id → its line's text — rebuilt from a
 //! snapshot on every (re)connect and moved by each event after it. The
 //! gateway this targets carries the route-events patch (cli-tools/magpie):
 //! every event names the session, and a streaming reply's running totals
 //! come as `route_progress` events. There is no unpatched fallback: an
-//! unpatched gateway yields an empty cache (and with it a hidden status
-//! item), which is the honest answer when the two versions don't match.
+//! unpatched gateway yields no session, so the map stays empty (and the
+//! status item blank), which is the honest answer when the two versions
+//! don't match.
 
-use crate::cache;
 use crate::config::{self, Config};
-use crate::lock;
+use crate::ipc::{self, State};
 use crate::logging;
 use crate::render::Route;
 use crate::sse;
 use std::collections::HashMap;
-use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Reconnect backoff: 1 s doubling to 60 s, reset by a cycle that heard
 /// anything (a healthy stream delivers at least the 15 s heartbeat).
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 
-pub fn run_daemon(state: &Path) -> ExitCode {
-    if let Err(e) = std::fs::create_dir_all(state) {
-        eprintln!("cannot create state dir {}: {e}", state.display());
-        return ExitCode::FAILURE;
-    }
-    let _guard = match lock::acquire(state) {
-        lock::Acquire::Held(f) => f,
-        lock::Acquire::Busy => {
-            logging::log("another daemon already holds the lock", &[]);
+pub fn run_daemon() -> ExitCode {
+    let listener = match ipc::serve() {
+        Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            logging::log("another daemon already holds the socket", &[]);
             return ExitCode::FAILURE;
         }
-        lock::Acquire::CantOpen(e) => {
-            eprintln!("cannot open the daemon lock in {}: {e}", state.display());
+        Err(e) => {
+            eprintln!("cannot bind the daemon socket: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -47,42 +43,46 @@ pub fn run_daemon(state: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    cache::write_stale_after_s(state, cfg.stale_after_s);
+    let state = Arc::new(Mutex::new(State {
+        sessions: HashMap::new(),
+        last_heard: Instant::now(),
+        stale_after_s: cfg.stale_after_s,
+    }));
+    ipc::spawn_server(listener, Arc::clone(&state));
     logging::log(
         "daemon started",
         &[("pid", &std::process::id().to_string())],
     );
-    let mut feed = Feed::new(cfg);
-    feed.run(state);
+    Feed::new(cfg, state).run();
     ExitCode::SUCCESS
 }
 
 struct Feed {
     cfg: Config,
-    /// session id → its line's text, as last rendered.
-    sessions: HashMap<String, String>,
+    state: Arc<Mutex<State>>,
     cursor: String,
     backoff: Duration,
 }
 
 impl Feed {
-    fn new(cfg: Config) -> Feed {
+    fn new(cfg: Config, state: Arc<Mutex<State>>) -> Feed {
         Feed {
             cfg,
-            sessions: HashMap::new(),
+            state,
             cursor: String::new(),
             backoff: Duration::from_secs(1),
         }
     }
 
-    fn run(&mut self, state: &Path) {
+    fn run(&mut self) {
         let http = sse::Http::new();
         loop {
             // fresh config each cycle: a rotated key never needs a restart
             if let Ok(c) = Config::load(&config::config_dir()) {
+                self.state.lock().unwrap().stale_after_s = c.stale_after_s;
                 self.cfg = c;
             }
-            if self.cycle(state, &http) {
+            if self.cycle(&http) {
                 self.backoff = Duration::from_secs(1);
             }
             logging::log(
@@ -98,7 +98,7 @@ impl Feed {
     /// going now, its session told on every route) and the cursor; the
     /// stream then moves the map event by event. True when anything was
     /// heard, so a reconnect after a long healthy run is quick.
-    fn cycle(&mut self, state: &Path, http: &sse::Http) -> bool {
+    fn cycle(&mut self, http: &sse::Http) -> bool {
         let snap = match http.snapshot(&self.cfg.base_url, &self.cfg.key) {
             Ok(s) => s,
             Err(status) => {
@@ -111,11 +111,14 @@ impl Feed {
             }
         };
         self.cursor = snap.cursor;
-        self.sessions.clear();
-        for r in &snap.routes {
-            track(&mut self.sessions, r);
+        {
+            let mut st = self.state.lock().unwrap();
+            st.sessions.clear();
+            for r in &snap.routes {
+                track(&mut st.sessions, r);
+            }
+            st.last_heard = Instant::now();
         }
-        write_cache(state, &self.sessions);
         let mut stream = match http.open_stream(&self.cfg.base_url, &self.cfg.key, &self.cursor) {
             Ok(s) => s,
             Err(status) => {
@@ -125,12 +128,13 @@ impl Feed {
                 return false;
             }
         };
-        let sessions = &mut self.sessions;
+        let state = &self.state;
         let mut heard = false;
         stream.run(&mut |r: &Route| {
             heard = true;
-            track(sessions, r);
-            write_cache(state, sessions);
+            let mut st = state.lock().unwrap();
+            track(&mut st.sessions, r);
+            st.last_heard = Instant::now();
         });
         heard
     }
@@ -149,16 +153,6 @@ fn track(sessions: &mut HashMap<String, String>, r: &Route) {
         None => {
             sessions.remove(&r.session);
         }
-    }
-}
-
-fn write_cache(state: &Path, sessions: &HashMap<String, String>) {
-    let rows: Vec<(&str, &str)> = sessions
-        .iter()
-        .map(|(s, t)| (s.as_str(), t.as_str()))
-        .collect();
-    if let Err(e) = cache::write(state, &rows) {
-        logging::log("cache write failed", &[("error", &e.to_string())]);
     }
 }
 
