@@ -3,9 +3,16 @@
 The magpie gateway's routing, live, on the status line — one Rust binary in two shapes:
 
 - **bare** (no args): the status line's foreground command. Claude Code's JSON state arrives on stdin, the daemon is asked over its socket for the session's line, that goes to stdout. One connect, no file, no network: well under a millisecond.
-- **`daemon`**: holds one SSE connection to the gateway's `/v1/magpie/route-events`, keeps every session's line in memory, and answers the bare command over an **abstract Unix socket** (a name in the kernel's namespace: no file, no directory, gone with the process). The bare command self-spawns it when it finds it dead — the status line's own once-a-second call is the watchdog.
+- **`daemon`**: holds one SSE connection to the gateway's `/v1/magpie/route-events`, keeps every session's line in memory, and answers the bare command over a **Unix socket** (an abstract name on Linux, a `$TMPDIR` socket file on macOS — see Platforms). The bare command self-spawns it when it finds it dead — the status line's own once-a-second call is the watchdog.
 
-Nothing is written to disk. There is no cache file, no lock file, no log file: state lives in the daemon's memory, and the socket name is the single-instance lock and the liveness probe in one.
+Nothing is written to disk. State lives in the daemon's memory. The process channel is a Unix socket, and it differs by platform because the kernels do:
+
+|       | endpoint                                                         | single-instance gate |
+| ----- | ---------------------------------------------------------------- | -------------------- |
+| Linux | abstract name `\0magpie-status-<uid>` — no file, no path         | the abstract `bind` itself (atomic, gone with the process) |
+| macOS | a socket file in the user's private `$TMPDIR` (mode 0600), empty | an `flock` on a sibling lock file (gone with the process), then bind |
+
+Either way a `connect` is the liveness probe, and only this uid's processes are answered (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS). On macOS a daemon killed with SIGKILL leaves one empty socket file in `$TMPDIR`; the next daemon takes the flock and replaces it, and the OS prunes `$TMPDIR` on its own.
 
 ## What the line shows
 
@@ -36,6 +43,19 @@ magpie-status ensure    # start the daemon
 
 ccline's config (`~/.claude/ccline/config.toml`) keeps the `cmd` metric as it was — the bare command reads stdin and prints the line, like the bash script before it. The staleness window: the daemon hides every line once it has heard nothing (heartbeat included) for `stale_after_s` (20 s default), so an unreachable gateway leaves a blank item, never a stale one.
 
+## Platforms
+
+Linux x86_64/aarch64 (musl primary, gnu fallback) and macOS 13+ (arm64 and x86_64). Builds for every target:
+
+```sh
+cargo build --release                                        # host
+cargo zigbuild --release --locked --target x86_64-unknown-linux-musl
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo zigbuild --release --locked --target aarch64-apple-darwin
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo zigbuild --release --locked --target x86_64-apple-darwin
+```
+
+`.github/workflows/release.yml` builds, tests and publishes all of them per target.
+
 ## Commands
 
 ```sh
@@ -58,4 +78,4 @@ The daemon logs JSONL to stderr and keeps the last 200 lines in memory. `daemon`
 
 ## Architecture
 
-One daemon, one loop plus one socket thread: snapshot (cursor + the going routes) → open the SSE stream → each event updates the session map in memory → on end, back off and reconnect; a 409 (the gateway restarted, the epoch changed) means: snapshot again. Config is re-read every cycle — a rotated key never needs a restart. The socket thread answers `S <session>` (the line), `P` (the pid), `L` (the log ring) and `Q` (exit), only to this uid's processes (SO_PEERCRED). No signal handler: SIGTERM kills the process, the kernel frees the socket name, a restart re-attaches from a fresh snapshot (progress is never replayed by design). The only voluntary exit is a config that fails to load: a typo'd key is an operator error to surface loudly.
+One daemon, one loop plus one socket thread: snapshot (cursor + the going routes) → open the SSE stream → each event updates the session map in memory → on end, back off and reconnect; a 409 (the gateway restarted, the epoch changed) means: snapshot again. Config is re-read every cycle — a rotated key never needs a restart. The socket thread answers `S <session>` (the line), `P` (the pid), `L` (the log ring) and `Q` (exit), only to this uid's processes. No signal handler: SIGTERM kills the process, the kernel frees the socket name, a restart re-attaches from a fresh snapshot (progress is never replayed by design). The only voluntary exit is a config that fails to load: a typo'd key is an operator error to surface loudly.

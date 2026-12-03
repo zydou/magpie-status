@@ -75,16 +75,15 @@ fn home() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("/"))
 }
 
+/// This process's uid. getuid(2) never fails and is the same on Linux
+/// and macOS (std has no wrapper for it).
 pub fn uid() -> u32 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines().find_map(|l| {
-                let rest = l.strip_prefix("Uid:\t")?;
-                rest.split_whitespace().next()?.parse().ok()
-            })
-        })
-        .unwrap_or(0)
+    unsafe extern "C" {
+        fn getuid() -> u32;
+    }
+    // SAFETY: getuid takes no arguments, touches no memory, and always
+    // returns the calling process's real uid.
+    unsafe { getuid() }
 }
 
 /// The session id out of Claude Code's status JSON on stdin. The JSON is

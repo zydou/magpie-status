@@ -1,15 +1,15 @@
-//! The daemon and the bare command's one channel: an abstract Unix socket.
+//! The daemon and the bare command's one channel: a Unix socket.
 //!
-//! No path, no file: the name lives in the kernel's abstract namespace and
-//! goes with the process that bound it. Binding is the single-instance
-//! gate (a second bind gets EADDRINUSE), connecting is the liveness probe,
-//! and the state never leaves memory — there is nothing on disk to read,
-//! write, or clean up.
+//! No state is written anywhere. Linux uses an abstract name — a name in
+//! the kernel's namespace with no file behind it. macOS has no abstract
+//! namespace, so the socket is a file under the user's private `$TMPDIR`
+//! (mode 0600): the inode is the kernel's endpoint, empty, and only the
+//! owner can connect. Either way binding is the single-instance gate (a
+//! second bind gets EADDRINUSE) and connecting is the liveness probe.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,25 +25,93 @@ pub struct State {
     pub stale_after_s: u64,
 }
 
-/// Per-user, so two accounts on one machine never meet.
-fn socket_name() -> String {
+/// Per-user, so two accounts on one machine never meet. `MAGPIE_STATUS_SOCKET`
+/// overrides the name — a test's own endpoint, so it never meets a live
+/// daemon on the same machine.
+fn name() -> String {
+    if let Ok(x) = std::env::var("MAGPIE_STATUS_SOCKET") {
+        if !x.is_empty() {
+            return x;
+        }
+    }
     format!("magpie-status-{}", crate::config::uid())
 }
 
+#[cfg(target_os = "linux")]
 fn addr() -> std::io::Result<SocketAddr> {
-    SocketAddr::from_abstract_name(socket_name().as_bytes())
+    use std::os::linux::net::SocketAddrExt;
+    SocketAddr::from_abstract_name(name().as_bytes())
+}
+
+/// The socket file on macOS: the user's own `$TMPDIR` (a 0700 directory
+/// under /var/folders), so no other account can reach it.
+#[cfg(target_os = "macos")]
+fn socket_path() -> std::path::PathBuf {
+    let dir = std::env::var_os("TMPDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+    dir.join(format!("{}.sock", name()))
+}
+
+#[cfg(target_os = "macos")]
+fn addr() -> std::io::Result<SocketAddr> {
+    use std::os::unix::net::SocketAddr;
+    SocketAddr::from_pathname(socket_path())
+}
+
+/// A bound endpoint, kept for the daemon's life. On macOS the lock file
+/// is what makes binding exclusive: a stale socket file can't be told
+/// from a live one by its existence, but an flock held by a live process
+/// can, and the kernel drops it when that process dies.
+pub struct Endpoint {
+    listener: UnixListener,
+    _lock: Option<std::fs::File>,
 }
 
 /// Bind the name. Err(AddrInUse) means another daemon holds it.
-pub fn serve() -> std::io::Result<UnixListener> {
-    UnixListener::bind_addr(&addr()?)
+pub fn serve() -> std::io::Result<Endpoint> {
+    #[cfg(target_os = "linux")]
+    {
+        // the abstract bind is the exclusive gate: atomic, and it goes
+        // with the process, so there is no stale name to clean up
+        Ok(Endpoint {
+            listener: UnixListener::bind_addr(&addr()?)?,
+            _lock: None,
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(lock_path())?;
+        if !flock_exclusive(&lock) {
+            return Err(std::io::Error::from(std::io::ErrorKind::AddrInUse));
+        }
+        // holding the flock means no other daemon is alive: any socket
+        // file here is a dead one's, and only we may replace it
+        let _ = std::fs::remove_file(socket_path());
+        let listener = UnixListener::bind_addr(&addr()?)?;
+        let _ = std::fs::set_permissions(socket_path(), std::fs::Permissions::from_mode(0o600));
+        Ok(Endpoint {
+            listener,
+            _lock: Some(lock),
+        })
+    }
 }
 
 /// Answer one request per connection: `S <session>` → the line (empty
-/// when none or stale), `P` → the pid, `Q` → the pid, then exit. Only
-/// this user's processes are answered (SO_PEERCRED).
-pub fn spawn_server(listener: UnixListener, state: Arc<Mutex<State>>) {
+/// when none or stale), `P` → the pid, `L` → the log ring, `Q` → the pid,
+/// then exit. Only this user's processes are answered.
+pub fn spawn_server(endpoint: Endpoint, state: Arc<Mutex<State>>) {
+    let Endpoint {
+        listener,
+        _lock: lock,
+    } = endpoint;
     std::thread::spawn(move || {
+        let _lock = lock;
         for conn in listener.incoming() {
             let Ok(conn) = conn else { continue };
             if peer_uid(&conn) != Some(crate::config::uid()) {
@@ -83,12 +151,37 @@ pub fn spawn_server(listener: UnixListener, state: Arc<Mutex<State>>) {
             let _ = conn.flush();
             if quit {
                 // the SSE thread is blocked in its read; nothing is
-                // half-written that matters, and the kernel frees the
-                // socket name with the process
+                // half-written that matters, and the endpoint goes with
+                // the process (Linux) or is removed here (macOS)
+                cleanup();
                 std::process::exit(0);
             }
         }
     });
+}
+
+/// Remove the socket file on the way out (macOS only; a no-op on Linux,
+/// where the abstract name goes with the process).
+pub fn cleanup() {
+    #[cfg(target_os = "macos")]
+    let _ = std::fs::remove_file(socket_path());
+}
+
+#[cfg(target_os = "macos")]
+fn lock_path() -> std::path::PathBuf {
+    socket_path().with_extension("lock")
+}
+
+#[cfg(target_os = "macos")]
+fn flock_exclusive(f: &std::fs::File) -> bool {
+    unsafe extern "C" {
+        fn flock(fd: i32, op: i32) -> i32;
+    }
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+    // SAFETY: flock takes an open fd and a flag word; f is open and lives
+    // as long as the returned guard.
+    unsafe { flock(f.as_raw_fd(), LOCK_EX | LOCK_NB) == 0 }
 }
 
 /// One request, one answer read to the daemon's close. None when the
@@ -123,8 +216,8 @@ pub fn logs() -> Option<String> {
     request("L")
 }
 
-/// Ask the daemon to exit, then wait for its name to go. True when it
-/// is gone (or never was).
+/// Ask the daemon to exit, then wait for its endpoint to go. True when
+/// it is gone (or never was).
 pub fn stop() -> bool {
     if request("Q").is_none() {
         return true;
@@ -138,13 +231,6 @@ pub fn stop() -> bool {
     false
 }
 
-#[repr(C)]
-struct UCred {
-    pid: i32,
-    uid: u32,
-    gid: u32,
-}
-
 unsafe extern "C" {
     fn getsockopt(
         fd: i32,
@@ -155,12 +241,20 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-const SOL_SOCKET: i32 = 1;
-const SO_PEERCRED: i32 = 17;
-
-/// The uid at the other end of a connection (std's peer_cred is still
-/// unstable, and this is one getsockopt).
+/// The uid at the other end of a connection. Linux answers SO_PEERCRED
+/// with a ucred {pid, uid, gid}; macOS answers LOCAL_PEERCRED with an
+/// xucred whose cr_uid is the second word. std's peer_cred is still
+/// unstable, and each is one getsockopt.
+#[cfg(target_os = "linux")]
 fn peer_uid(s: &UnixStream) -> Option<u32> {
+    #[repr(C)]
+    struct UCred {
+        pid: i32,
+        uid: u32,
+        gid: u32,
+    }
+    const SOL_SOCKET: i32 = 1;
+    const SO_PEERCRED: i32 = 17;
     let mut c = UCred {
         pid: 0,
         uid: 0,
@@ -177,4 +271,81 @@ fn peer_uid(s: &UnixStream) -> Option<u32> {
         )
     };
     (rc == 0).then_some(c.uid)
+}
+
+#[cfg(target_os = "macos")]
+fn peer_uid(s: &UnixStream) -> Option<u32> {
+    // <sys/ucred.h>: struct xucred { u_int cr_version; uid_t cr_uid;
+    // short cr_ngroups; gid_t cr_groups[NGROUPS_MAX=16]; }
+    #[repr(C)]
+    struct XUCred {
+        version: u32,
+        uid: u32,
+        ngroups: i16,
+        groups: [u32; 16],
+    }
+    const SOL_LOCAL: i32 = 0;
+    const LOCAL_PEERCRED: i32 = 0x001;
+    let mut c = XUCred {
+        version: 0,
+        uid: 0,
+        ngroups: 0,
+        groups: [0; 16],
+    };
+    let mut len = std::mem::size_of::<XUCred>() as u32;
+    let rc = unsafe {
+        getsockopt(
+            s.as_raw_fd(),
+            SOL_LOCAL,
+            LOCAL_PEERCRED,
+            &mut c as *mut _ as *mut std::ffi::c_void,
+            &mut len,
+        )
+    };
+    (rc == 0).then_some(c.uid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The whole channel over a real socket: bind, serve, query a line, a
+    /// pid and the log ring, then stop. Runs on every target's native
+    /// runner, so the macOS `$TMPDIR` file and its flock gate are tested
+    /// where they exist.
+    #[test]
+    fn the_channel_round_trips() {
+        // a per-test name, so a daemon on this machine is never touched
+        let dir = std::env::temp_dir().join(format!("ms-ipc-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let name = format!("ms-ipc-test-{}", std::process::id());
+        // SAFETY: this test owns the name and runs before anything reads it;
+        // no other test in this binary touches the socket name.
+        unsafe { std::env::set_var("MAGPIE_STATUS_SOCKET", &name) };
+        #[cfg(target_os = "macos")]
+        // SAFETY: as above; only this test reads TMPDIR in-process.
+        unsafe {
+            std::env::set_var("TMPDIR", &dir)
+        };
+        let endpoint = serve().unwrap();
+        let state = Arc::new(Mutex::new(State {
+            sessions: HashMap::from([("s1".to_string(), "streaming · 2.3k".to_string())]),
+            last_heard: Instant::now(),
+            stale_after_s: 20,
+        }));
+        spawn_server(endpoint, state);
+
+        assert_eq!(line("s1").as_deref(), Some("streaming · 2.3k"));
+        assert_eq!(line("nope"), None);
+        assert!(pid().is_some());
+        assert!(logs().is_some());
+        // stop() is not exercised here: it ends the process, and in a test
+        // that process is the harness. The smoke run covers it.
+
+        #[cfg(target_os = "macos")]
+        {
+            cleanup();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

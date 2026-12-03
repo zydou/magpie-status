@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
-description = "The magpie gateway's routing and streaming progress on the status line: a daemon holds the route-events SSE stream, the bare command reads the shared cache in ~1ms."
+description = "The magpie gateway's routing and streaming progress on the status line: a daemon holds the route-events SSE stream in memory and answers over a Unix socket."
 
 [[bin]]
 name = "magpie-status"
@@ -15,6 +15,10 @@ ureq = { version = "3", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "1.2"
+
+[profile.dev]
+debug = "line-tables-only"
+opt-level = 1
 
 [profile.release]
 codegen-units = 1
