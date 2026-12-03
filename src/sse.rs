@@ -106,10 +106,10 @@ impl Sse {
                 // events are single-line JSON on this feed
                 data = d.to_string();
             } else if l.is_empty() {
-                if !data.is_empty() {
-                    if let Ok(ev) = serde_json::from_str::<WireEvent>(&data) {
-                        on_route(&ev.route);
-                    }
+                if !data.is_empty()
+                    && let Ok(ev) = serde_json::from_str::<WireEvent>(&data)
+                {
+                    on_route(&ev.route);
                 }
                 data.clear();
             }

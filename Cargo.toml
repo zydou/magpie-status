@@ -2,7 +2,7 @@
 name = "magpie-status"
 version = "1.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT"
 description = "The magpie gateway's routing and streaming progress on the status line: a daemon holds the route-events SSE stream in memory and answers over a Unix socket."
 

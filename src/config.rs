@@ -54,15 +54,15 @@ impl Config {
 
 /// The config dir (a config is read fresh each loop).
 pub fn config_dir() -> PathBuf {
-    if let Ok(x) = std::env::var("MAGPIE_STATUS_CONFIG_DIR") {
-        if !x.is_empty() {
-            return PathBuf::from(x);
-        }
+    if let Ok(x) = std::env::var("MAGPIE_STATUS_CONFIG_DIR")
+        && !x.is_empty()
+    {
+        return PathBuf::from(x);
     }
-    if let Ok(x) = std::env::var("XDG_CONFIG_HOME") {
-        if !x.is_empty() {
-            return PathBuf::from(x).join("magpie-status");
-        }
+    if let Ok(x) = std::env::var("XDG_CONFIG_HOME")
+        && !x.is_empty()
+    {
+        return PathBuf::from(x).join("magpie-status");
     }
     home().join(".config").join("magpie-status")
 }

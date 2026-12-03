@@ -25,10 +25,10 @@ pub struct State {
 /// overrides the name — a test's own endpoint, so it never meets a live
 /// daemon on the same machine.
 fn name() -> String {
-    if let Ok(x) = std::env::var("MAGPIE_STATUS_SOCKET") {
-        if !x.is_empty() {
-            return x;
-        }
+    if let Ok(x) = std::env::var("MAGPIE_STATUS_SOCKET")
+        && !x.is_empty()
+    {
+        return x;
     }
     format!("magpie-status-{}", crate::config::uid())
 }

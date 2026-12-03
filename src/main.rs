@@ -53,10 +53,10 @@ fn main() -> ExitCode {
                 Some(pid) => println!("magpie-status daemon running pid={pid}"),
                 None => println!("magpie-status daemon not running"),
             }
-            if let Some(logs) = ipc::logs() {
-                if !logs.is_empty() {
-                    println!("{logs}");
-                }
+            if let Some(logs) = ipc::logs()
+                && !logs.is_empty()
+            {
+                println!("{logs}");
             }
             ExitCode::SUCCESS
         }
