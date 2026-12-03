@@ -68,9 +68,6 @@ pub fn state_dir() -> PathBuf {
             return PathBuf::from(x).join("magpie-status");
         }
     }
-    if let Ok(run) = std::fs::read_link(format!("/proc/self/fd")) {
-        let _ = run; // no-op; the direct check below is clearer
-    }
     if let Some(run) = runtime_by_uid() {
         return run.join("magpie-status");
     }

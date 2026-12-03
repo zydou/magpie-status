@@ -10,13 +10,13 @@ The magpie gateway's routing, live, on the status line — one Rust binary in tw
 ```text
 route                              no try out at a vendor yet
 holding: sensenova/glm-5.3          at a vendor, nothing back yet
-streaming: sensenova/glm-5.3 · 2.3k tok   content is coming (patched gateway)
+streaming: sensenova/glm-5.3 · 2.3k      content is coming
 retry: trae-cn/deepseek-v4          last try failed, the next is out
 ```
 
-The token count while streaming needs this deployment's patched gateway
+The tool targets this deployment's patched gateway
 ([cli-tools/magpie](https://github.com/zydou/cli-tools/tree/main/magpie)):
-the route-events feed there tells each route's session and streams a `route_progress` event with the reply's running bytes / estimated tokens. Against an unpatched gateway the daemon degrades to polling `/v1/magpie/concurrency` (the bash script's shape): the phase words still show, the token count doesn't.
+the route-events feed there tells each route's session and streams a `route_progress` event with the reply's running bytes / estimated tokens, and the token count comes from that event. There is no fallback for an unpatched gateway — it tells no session, so the cache stays empty and the status item stays blank. That is the honest answer when the two versions don't match.
 
 ## Setup
 

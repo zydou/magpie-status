@@ -61,7 +61,7 @@ pub fn read_line(state: &Path, session: &str) -> Option<String> {
 }
 
 /// The daemon's write: whole file, temp-and-rename.
-pub fn write(state: &Path, rows: &[(String, String)]) -> std::io::Result<()> {
+pub fn write(state: &Path, rows: &[(&str, &str)]) -> std::io::Result<()> {
     let tmp = state.join(".sessions.tsv.tmp");
     {
         let mut f = std::fs::File::create(&tmp)?;
@@ -97,11 +97,11 @@ mod tests {
     #[test]
     fn writes_then_reads_back() {
         let dir = tempfile::tempdir().unwrap();
-        let rows = vec![("s1".to_string(), "streaming: p/m · 1.2k tok".to_string())];
+        let rows = [("s1", "streaming: p/m · 1.2k")];
         write(dir.path(), &rows).unwrap();
         assert_eq!(
             read_line(dir.path(), "s1"),
-            Some("streaming: p/m · 1.2k tok".to_string())
+            Some("streaming: p/m · 1.2k".to_string())
         );
         assert_eq!(read_line(dir.path(), "s2"), None);
     }
