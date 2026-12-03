@@ -325,14 +325,14 @@ mod tests {
         let state = Arc::new(Mutex::new(State {
             sessions: HashMap::from([(
                 "s1".to_string(),
-                "responding: p/m · 123 bytes ~ 50 tok".to_string(),
+                "responding: p/m · 123 B ≈ 50 tok".to_string(),
             )]),
         }));
         spawn_server(endpoint, state);
 
         assert_eq!(
             line("s1").as_deref(),
-            Some("responding: p/m · 123 bytes ~ 50 tok")
+            Some("responding: p/m · 123 B ≈ 50 tok")
         );
         assert_eq!(line("nope"), None);
         assert!(pid().is_some());

@@ -19,12 +19,12 @@ Either way a `connect` is the liveness probe, and only this uid's processes are 
 The line is the gateway's own phase, untranslated, then the details the patched feed carries:
 
 ```text
-started · 0 bytes
-attempt: sensenova/glm-5.3 · 0 bytes
-responding: sensenova/glm-5.3 · 12345 bytes ~ 234 tok · ttft 1.9s
-attempt_done: trae-cn/deepseek · 22011 bytes ~ 480 tok · attempt 2 · fallback · ttft 0.8s · error: quota used up
-done: sensenova/glm-5.3 · 12345 bytes ~ 234 tok · ttft 1.9s
-dropped: sensenova/glm-5.3 · 12345 bytes ~ 234 tok · ttft 1.9s
+started · 0 B
+attempt: sensenova/glm-5.3 · 0 B
+responding: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s
+attempt_done: trae-cn/deepseek · 21.5 KB ≈ 480 tok · attempt 2 · fallback · ttft 0.8s · error: quota used up
+done: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s
+dropped: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s
 ```
 
 - the byte count is always shown; the token estimate joins it once the gateway has learned a rate for that provider/model;

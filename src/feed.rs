@@ -165,11 +165,11 @@ mod tests {
     fn a_session_follows_its_route_and_keeps_the_last_line() {
         let mut sessions = HashMap::new();
         track(&mut sessions, &route("attempt", "s1"), 0);
-        assert_eq!(sessions["s1"], "attempt · 0 bytes");
+        assert_eq!(sessions["s1"], "attempt · 0 B");
         track(&mut sessions, &route("responding", "s1"), 0);
-        assert_eq!(sessions["s1"], "responding · 0 bytes");
+        assert_eq!(sessions["s1"], "responding · 0 B");
         track(&mut sessions, &route("done", "s1"), 0);
-        assert_eq!(sessions["s1"], "done · 0 bytes");
+        assert_eq!(sessions["s1"], "done · 0 B");
     }
 
     #[test]
