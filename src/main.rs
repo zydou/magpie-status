@@ -60,7 +60,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        "version" => {
+        "version" | "--version" => {
             println!("magpie-status {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
@@ -74,7 +74,7 @@ fn main() -> ExitCode {
                  stop      stop the running daemon\n\
                  restart   stop it and start a fresh one\n\
                  status    report whether the daemon is running, and its recent log\n\
-                 version   print the version"
+                 version   print the version (also --version)"
             );
             ExitCode::FAILURE
         }
