@@ -186,10 +186,12 @@ fn answer(conn: UnixStream, state: &Arc<Mutex<State>>) {
     }
 }
 
-/// How long the first ask of a session waits for the gateway's state:
-/// the status line's own budget, so a slow gateway costs one late line
-/// rather than a blank one for a second.
-const FIRST_WAIT: Duration = Duration::from_millis(1200);
+/// How long the first ask of a session waits for the gateway's state: a
+/// second under the read's own budget (`status::WITHIN`, 5 s), so the
+/// line that comes back is the read's answer rather than a timeout's.
+/// The bare command's socket read must outlast this (it does, at 6 s),
+/// and ccline's own budget must outlast that.
+const FIRST_WAIT: Duration = Duration::from_secs(4);
 
 /// A session's line: its route's, or the placeholder. A session with no
 /// line yet gets the gateway's state read for it — once, here, and never
@@ -264,10 +266,12 @@ fn flock_exclusive(f: &std::fs::File) -> bool {
 }
 
 /// One request, one answer read to the daemon's close. None when the
-/// daemon isn't there.
+/// daemon isn't there. The read must outlast the daemon's `FIRST_WAIT`
+/// (4 s), or a waiting daemon's answer would be cut off and the status
+/// item left blank instead of showing the placeholder.
 fn request(cmd: &str) -> Option<String> {
     let mut c = UnixStream::connect_addr(&addr().ok()?).ok()?;
-    c.set_read_timeout(Some(Duration::from_millis(1500))).ok()?;
+    c.set_read_timeout(Some(Duration::from_secs(6))).ok()?;
     c.write_all(cmd.as_bytes()).ok()?;
     c.write_all(b"\n").ok()?;
     let mut out = String::new();

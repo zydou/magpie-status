@@ -29,8 +29,11 @@ pub const DEFAULT_PLACEHOLDER: &str = "magpie · {1d} / {7d} / {30d} / {60d} / {
 const PERIOD: &str = "last:2160h";
 
 /// How long the read may take: a session's first status line waits on it,
-/// so it is bounded like a status line's own budget.
-const WITHIN: Duration = Duration::from_secs(3);
+/// so it is bounded like a status line's own budget. The 90-day ledger is
+/// a quarter of a megabyte, and the gateway builds it in 1.7–4.1 s under
+/// load, so a 3 s budget failed the read often enough to leave the first
+/// line as bare `magpie`.
+const WITHIN: Duration = Duration::from_secs(5);
 
 /// What the gateway told, when it answered: its usage ledger, day by day.
 /// None when the read failed, and the variables made from it are then
