@@ -3,9 +3,10 @@
 //! The line leads with the gateway's own phase, untranslated, then what
 //! the patch tells: the byte count always, the estimated tokens once the
 //! gateway has learned a rate, the attempt and fallback only once a retry
-//! has happened, the time to first content, the generation rate and the
-//! request's total time once the gateway reports them, the request's
-//! purpose when the gateway names one, and the last try's error.
+//! has happened, the time to first content, the generation rate (running
+//! while a reply streams) and the request's total time once the gateway
+//! reports them, the request's purpose when the gateway names one, and
+//! the last try's error.
 //! A finished request keeps its line: it stays until the session's next
 //! request replaces it.
 //!
@@ -231,6 +232,14 @@ pub struct Route {
     pub ms: i64,
     pub failed: bool,
     pub error: String,
+    /// When the reply's content last came, epoch milliseconds. A
+    /// `responding` event carries it while `ms` is still 0, so the
+    /// elapsed time (and the rate) can be worked out from it.
+    #[serde(rename = "contentAt")]
+    pub content_at: i64,
+    /// The request's start, RFC 3339. With `content_at` it gives the
+    /// elapsed time of a reply still streaming.
+    pub time: String,
 }
 
 impl Route {
@@ -287,13 +296,27 @@ impl Route {
     /// The generation rate in tokens per second: the estimate over the
     /// time spent after the first content. None without a streamed
     /// reply — a non-streamed one reports neither a ttft nor a rate.
+    /// While a reply is still `responding`, `ms` is 0 and the elapsed
+    /// time comes from the content's last arrival instead, so the line
+    /// shows a running rate rather than waiting for `done`.
     fn tok_rate(&self) -> Option<i64> {
-        let gen_ms = self.ms - self.ttft_ms;
+        let gen_ms = self.elapsed_ms()? - self.ttft_ms;
         if self.est_tok <= 0 || self.ttft_ms <= 0 || gen_ms <= 0 {
             return None;
         }
         let rate = (self.est_tok as f64 * 1000.0 / gen_ms as f64).round() as i64;
         (rate > 0).then_some(rate)
+    }
+
+    /// How long the request has run: its total once finished, else from
+    /// its start to the content's last arrival. None when neither is
+    /// known (a route whose `time` doesn't parse).
+    fn elapsed_ms(&self) -> Option<i64> {
+        if self.ms > 0 {
+            return Some(self.ms);
+        }
+        let start = epoch_ms(&self.time)?;
+        (self.content_at > start).then_some(self.content_at - start)
     }
 
     /// Whether this event may take over the session's line. Only a route
@@ -348,6 +371,73 @@ fn fmt_secs(ms: i64) -> String {
     } else {
         format!("{}m {:02}s", ms / 60_000, (ms % 60_000) / 1000)
     }
+}
+
+/// An RFC 3339 timestamp as epoch milliseconds: `2026-12-04T08:10:58.1Z`.
+/// The feed writes UTC with a `Z`, so a numeric offset is refused rather
+/// than misread; a fraction is taken to the millisecond. None when the
+/// text isn't that shape.
+fn epoch_ms(text: &str) -> Option<i64> {
+    let b = text.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let num = |from: usize, to: usize| -> Option<i64> {
+        let s = text.get(from..to)?;
+        s.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| s.parse().ok())
+            .flatten()
+    };
+    let (year, month, day) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let (hour, minute, second) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    let mut i = 19;
+    let mut millis = 0;
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        let start = i;
+        while b.get(i).is_some_and(|c| c.is_ascii_digit()) {
+            i += 1;
+        }
+        if i == start || i - start > 9 {
+            return None;
+        }
+        let digits = &text[start..i];
+        let mut frac: i64 = digits.parse().ok()?;
+        for _ in digits.len()..3 {
+            frac *= 10;
+        }
+        for _ in 3..digits.len() {
+            frac /= 10;
+        }
+        millis = frac;
+    }
+    if b.get(i) != Some(&b'Z') || i + 1 != b.len() {
+        return None;
+    }
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    // days from 1970-01-01 (Howard Hinnant's civil_from_days, inverted)
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + hour) * 60 + minute) * 60_000 + second * 1000 + millis)
 }
 
 #[cfg(test)]
@@ -474,7 +564,8 @@ mod tests {
         let mut r = route("responding");
         r.est_tok = 500;
         r.ttft_ms = 800;
-        // ms still 0: the request has not finished
+        // ms still 0 and no start told: the request has not finished and
+        // there is nothing to count the elapsed time from
         assert_eq!(
             line(&r, 0),
             format!("responding {ICON_BYTES} 0 B ≈ 500 tok {ICON_TTFT} 0.8s")
@@ -485,6 +576,62 @@ mod tests {
             line(&r, 0),
             format!("responding {ICON_BYTES} 0 B ≈ 500 tok {ICON_TTFT} 0.8s {ICON_TOTAL} 0.8s")
         );
+    }
+
+    #[test]
+    fn a_streaming_reply_shows_a_running_rate() {
+        // a live `responding` event: ms is 0, and the elapsed time is the
+        // start to the content's last arrival (2.9s), less the 0.8s ttft
+        let mut r = route("responding");
+        r.time = "2026-12-04T08:10:58.100Z".into();
+        r.ttft_ms = 800;
+        r.content_at = epoch_ms(&r.time).unwrap() + 2_900;
+        r.est_tok = 500;
+        assert_eq!(
+            line(&r, 0),
+            format!("responding {ICON_BYTES} 0 B ≈ 500 tok {ICON_TTFT} 0.8s {ICON_TPS} 238 tok/s")
+        );
+        // the total is the finished request's alone: a streaming line
+        // shows the rate but no elapsed total
+        assert!(!line(&r, 0).contains(ICON_TOTAL));
+        // once the request finishes, its own ms is what counts
+        r.ms = 4000;
+        assert_eq!(
+            line(&r, 0),
+            format!(
+                "responding {ICON_BYTES} 0 B ≈ 500 tok {ICON_TTFT} 0.8s \
+                 {ICON_TPS} 156 tok/s {ICON_TOTAL} 4.0s"
+            )
+        );
+    }
+
+    #[test]
+    fn a_time_that_does_not_parse_gives_no_running_rate() {
+        for bad in ["", "2026-12-04", "2026-12-04T08:10:58+08:00", "not a time"] {
+            let mut r = route("responding");
+            r.time = bad.into();
+            r.ttft_ms = 800;
+            r.content_at = 1_796_371_862_454;
+            r.est_tok = 500;
+            assert_eq!(
+                line(&r, 0),
+                format!("responding {ICON_BYTES} 0 B ≈ 500 tok {ICON_TTFT} 0.8s"),
+                "time {bad:?} gave a rate"
+            );
+        }
+    }
+
+    #[test]
+    fn an_rfc3339_time_reads_as_epoch_milliseconds() {
+        assert_eq!(epoch_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(epoch_ms("1970-01-01T00:00:01.5Z"), Some(1500));
+        assert_eq!(
+            epoch_ms("2026-12-04T08:10:58.100835579Z"),
+            Some(1_796_371_858_100)
+        );
+        // a leap day, and a leap second
+        assert_eq!(epoch_ms("2024-02-29T00:00:00Z"), Some(1_709_164_800_000));
+        assert_eq!(epoch_ms("2016-12-31T23:59:60Z"), Some(1_483_228_800_000));
     }
 
     #[test]
@@ -665,5 +812,25 @@ mod tests {
             assert!(!text.contains(mark), "{mark} leaked into {text:?}");
         }
         assert!(text.ends_with(" 100 B"), "{text:?}");
+    }
+
+    #[test]
+    fn a_responding_event_from_the_feed_reads_its_rate() {
+        // the feed's own bytes for a live `responding` event: `ms` absent,
+        // `time` and `contentAt` telling how long it has been streaming
+        let text = r#"{"id":"mx8bzh1q","time":"2026-12-04T08:10:58.100835579Z",
+            "agent":"claude","provider":"trae-cn","model":"deepseek-v4.1-flash",
+            "attempt":1,"fallback":false,"phase":"responding","ttft_ms":2879,
+            "session":"s1","bytes":6155,"contentAt":1796371862454,"estTok":174}"#;
+        let r: Route = serde_json::from_str(text).unwrap();
+        // 174 tokens over the 1.475 s between the ttft and the content's
+        // last arrival
+        assert_eq!(
+            r.line(0, &Style::default()),
+            format!(
+                "responding: trae-cn/deepseek-v4.1-flash {ICON_BYTES} 6 KB ≈ 174 tok \
+                 {ICON_TTFT} 2.9s {ICON_TPS} 118 tok/s"
+            )
+        );
     }
 }

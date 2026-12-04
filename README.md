@@ -30,7 +30,7 @@ dropped: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s �
 
 - the byte count is always shown, led by 󰳿; the token estimate joins it once the gateway has learned a rate for that provider/model, as a raw count (`2300 tok`, never `2.3k`);
 - `attempt`/`fallback` appear only once a retry has happened;
-- 󰉑 is the time to the first content byte, and 󰓅 the generation rate (the estimate over total minus ttft) — only a streamed reply has the numbers;
+- 󰉑 is the time to the first content byte, and 󰓅 the generation rate (the estimate over total minus ttft) — only a streamed reply has the numbers, and a reply still streaming shows a running rate (the elapsed time taken from the content's last arrival, since the gateway reports no total until `done`);
 - 󰎄 is the request's (or finished try's) wall time; a non-streamed request tells just bytes and total;
 - the request's purpose is named in parentheses when the gateway knows one (`compact`, `agent_summary+inferred`, …);
 - `error` is the last try's error text, truncated at `error_max_chars` characters (0 keeps all of it);
