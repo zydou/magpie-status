@@ -53,6 +53,7 @@ pub fn run_daemon() -> ExitCode {
         sessions: HashMap::new(),
         style: cfg.style.clone(),
         error_max_chars: cfg.error_max_chars,
+        placeholder: cfg.placeholder.clone(),
     }));
     ipc::spawn_server(listener, Arc::clone(&state));
     logging::log(
@@ -90,6 +91,7 @@ impl Feed {
                 let mut st = self.state.lock().unwrap();
                 st.style = self.cfg.style.clone();
                 st.error_max_chars = self.cfg.error_max_chars;
+                st.placeholder = self.cfg.placeholder.clone();
             }
             if self.cycle(&http) {
                 self.backoff = Duration::from_secs(1);

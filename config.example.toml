@@ -6,3 +6,85 @@ key = "sk-magpie-your-read-only-key"
 # Characters of a failed try's error text the status line keeps; 0 keeps
 # all of it. The line is cut with "…" when it is longer.
 error_max_chars = 0
+
+# What the line reads before a session's first request. Empty shows nothing.
+placeholder = "idle"
+
+# ── The line's look ──────────────────────────────────────────────────────
+# Both the order of the fields and each field's dressing are yours. A field
+# left out of `order` never shows — that is how one is hidden.
+#
+# A prefix/suffix wraps its value only when the field is shown at all: no
+# token estimate, no retry, or no error shows neither. The value is bare —
+# every word and unit (tok, tok/s, attempt, error:) lives in a prefix or
+# suffix, so you can word a field however you like.
+#
+# Fields: phase, kind, provider, model, bytes, tok, attempt, fallback,
+# ttft, tps, total, error.
+#
+# The style is read with the rest of this file when the daemon (re)connects;
+# `magpie-status restart` applies a change at once.
+
+[style]
+order = [
+  "phase",
+  "kind",
+  "provider",
+  "model",
+  "bytes",
+  "tok",
+  "attempt",
+  "fallback",
+  "ttft",
+  "tps",
+  "total",
+  "error",
+]
+
+[style.phase]
+prefix = ""
+suffix = ""
+
+[style.kind]
+prefix = " ("
+suffix = ")"
+
+[style.provider]
+prefix = ": "
+suffix = ""
+
+[style.model]
+prefix = "/"
+suffix = ""
+
+[style.bytes]
+prefix = " 󰳿 "
+suffix = ""
+
+[style.tok]
+prefix = " ≈ "
+suffix = " tok"
+
+[style.attempt]
+prefix = " · attempt "
+suffix = ""
+
+[style.fallback]
+prefix = " · "
+suffix = ""
+
+[style.ttft]
+prefix = " 󰉑 "
+suffix = ""
+
+[style.tps]
+prefix = " 󰓅 "
+suffix = " tok/s"
+
+[style.total]
+prefix = " 󰎄 "
+suffix = ""
+
+[style.error]
+prefix = " · error: "
+suffix = ""

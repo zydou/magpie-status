@@ -15,6 +15,9 @@ pub struct Config {
     pub error_max_chars: usize,
     /// Each line field's prefix and suffix.
     pub style: Style,
+    /// What the line reads before a session's first request; empty shows
+    /// nothing at all.
+    pub placeholder: String,
 }
 
 /// config.toml as written: everything optional but the address and key.
@@ -25,6 +28,7 @@ struct Raw {
     key: String,
     error_max_chars: i64,
     style: Style,
+    placeholder: Option<String>,
 }
 
 impl Config {
@@ -49,6 +53,7 @@ impl Config {
             key: v.key,
             error_max_chars: v.error_max_chars.max(0) as usize,
             style: v.style,
+            placeholder: v.placeholder.unwrap_or_else(|| "idle".into()),
         })
     }
 }

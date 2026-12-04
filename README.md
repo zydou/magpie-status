@@ -35,6 +35,7 @@ dropped: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s �
 - the request's purpose is named in parentheses when the gateway knows one (`compact`, `agent_summary+inferred`, …);
 - `error` is the last try's error text, truncated at `error_max_chars` characters (0 keeps all of it);
 - a finished request keeps its line (`done`/`dropped`) until the session's next request replaces it;
+- a session with no request yet reads `placeholder` (default `idle`), so a fresh session's item isn't blank; `placeholder = ""` shows nothing instead;
 - only a request that showed a reply or failed is followed at all: a quiet non-streamed success — Claude Code's title-helper calls — never touches the line, so the last real reply's totals stay up. The same rule means a real request's `started`/`attempt` phases appear only once its first content does (the feed cannot tell the two apart before that).
 
 The tool targets this deployment's patched gateway

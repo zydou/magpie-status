@@ -25,6 +25,8 @@ pub struct State {
     /// config.toml mid-edit keeps drawing with the last good pair.
     pub style: Style,
     pub error_max_chars: usize,
+    /// What a session with no request yet reads; empty shows nothing.
+    pub placeholder: String,
 }
 
 /// One session's line and the routes that may update it while they run.
@@ -144,8 +146,11 @@ pub fn spawn_server(endpoint: Endpoint, state: Arc<Mutex<State>>) {
             match (cmd.next(), cmd.next()) {
                 (Some("S"), Some(session)) => {
                     let st = state.lock().unwrap();
-                    if let Some(route) = st.sessions.get(session).and_then(|s| s.route.as_ref()) {
-                        reply = route.line(st.error_max_chars, &st.style);
+                    match st.sessions.get(session).and_then(|s| s.route.as_ref()) {
+                        Some(route) => reply = route.line(st.error_max_chars, &st.style),
+                        // no request yet: the placeholder stands in, so a
+                        // fresh session's status line isn't blank
+                        None => reply = st.placeholder.clone(),
                     }
                 }
                 (Some("P"), _) => reply = std::process::id().to_string(),
@@ -356,6 +361,7 @@ mod tests {
             )]),
             style: Style::default(),
             error_max_chars: 0,
+            placeholder: "idle".into(),
         }));
         spawn_server(endpoint, state);
 
@@ -364,7 +370,8 @@ mod tests {
             crate::render::ICON_BYTES
         );
         assert_eq!(line("s1").as_deref(), Some(expected.as_str()));
-        assert_eq!(line("nope"), None);
+        // no request yet: the placeholder stands in
+        assert_eq!(line("nope").as_deref(), Some("idle"));
         assert!(pid().is_some());
         assert!(logs().is_some());
         // stop() is not exercised here: it ends the process, and in a test
