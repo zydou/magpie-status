@@ -7,18 +7,27 @@
 //! owner can connect. Either way binding is the single-instance gate (a
 //! second bind gets EADDRINUSE) and connecting is the liveness probe.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// What the daemon keeps: every session's line. A finished request keeps
-/// its line until the session's next request replaces it; a dead daemon
-/// is told by a failed connect, not by aged lines.
+/// What the daemon keeps: every session's line, and the ids of the routes
+/// allowed to move it. A route earns that by showing a reply or failing;
+/// a quiet success (a non-streamed helper call) never touches the line.
 pub struct State {
-    pub sessions: HashMap<String, String>,
+    pub sessions: HashMap<String, Session>,
+}
+
+/// One session's line and the routes that may update it while they run.
+#[derive(Default)]
+pub struct Session {
+    pub line: String,
+    /// Route ids that have shown a reply or a failure; theirs are the
+    /// only lines — and the only retry lines — the session displays.
+    pub shown: HashSet<String>,
 }
 
 /// Per-user, so two accounts on one machine never meet. `MAGPIE_STATUS_SOCKET`
@@ -127,8 +136,8 @@ pub fn spawn_server(endpoint: Endpoint, state: Arc<Mutex<State>>) {
             match (cmd.next(), cmd.next()) {
                 (Some("S"), Some(session)) => {
                     let st = state.lock().unwrap();
-                    if let Some(text) = st.sessions.get(session) {
-                        reply = text.clone();
+                    if let Some(s) = st.sessions.get(session) {
+                        reply = s.line.clone();
                     }
                 }
                 (Some("P"), _) => reply = std::process::id().to_string(),
@@ -325,7 +334,10 @@ mod tests {
         let state = Arc::new(Mutex::new(State {
             sessions: HashMap::from([(
                 "s1".to_string(),
-                "responding: p/m · 123 B ≈ 50 tok".to_string(),
+                Session {
+                    line: "responding: p/m · 123 B ≈ 50 tok".to_string(),
+                    ..Default::default()
+                },
             )]),
         }));
         spawn_server(endpoint, state);

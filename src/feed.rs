@@ -5,7 +5,10 @@
 //! snapshot on every (re)connect and moved by each event after it. A
 //! session's line stays after its request ends: `done` and `dropped` are
 //! lines of their own, and nothing is removed until the session's next
-//! request replaces it. The
+//! request replaces it. Only a route that showed a reply or failed may
+//! replace it: a quiet non-streamed success (Claude Code's title helper
+//! and the like) leaves the line — and its last real reply's totals —
+//! alone. The
 //! gateway this targets carries the route-events patch (cli-tools/magpie):
 //! every event names the session, and a streaming reply's running totals
 //! come as `route_progress` events. There is no unpatched fallback: an
@@ -14,7 +17,7 @@
 //! don't match.
 
 use crate::config::{self, Config};
-use crate::ipc::{self, State};
+use crate::ipc::{self, Session, State};
 use crate::logging;
 use crate::render::Route;
 use crate::sse;
@@ -140,13 +143,25 @@ impl Feed {
     }
 }
 
-/// Move one session's line: every phase, `done` and `dropped` included,
-/// is the line that stays. A route without a session is not tracked.
-fn track(sessions: &mut HashMap<String, String>, r: &Route, error_max_chars: usize) {
-    if r.session.is_empty() {
+/// Move one session's line. Only a route that has shown a reply or failed
+/// may write it, and once it has, every phase of it follows to `done` /
+/// `dropped` (a retry's attempt line included). A quiet route — started,
+/// attempt, a non-streamed success — leaves the line alone: it is a
+/// helper call whose line would only push the last real reply's totals
+/// off the status item. A route without a session or an id is not
+/// tracked.
+fn track(sessions: &mut HashMap<String, Session>, r: &Route, error_max_chars: usize) {
+    if r.session.is_empty() || r.id.is_empty() {
         return;
     }
-    sessions.insert(r.session.clone(), r.line(error_max_chars));
+    let s = sessions.entry(r.session.clone()).or_default();
+    if s.shown.contains(&r.id) || r.worth_showing() {
+        s.line = r.line(error_max_chars);
+        s.shown.insert(r.id.clone());
+    }
+    if r.phase == "done" || r.phase == "dropped" {
+        s.shown.remove(&r.id);
+    }
 }
 
 #[cfg(test)]
@@ -155,6 +170,7 @@ mod tests {
 
     fn route(phase: &str, session: &str) -> Route {
         Route {
+            id: "r1".into(),
             session: session.into(),
             phase: phase.into(),
             ..Default::default()
@@ -162,20 +178,142 @@ mod tests {
     }
 
     #[test]
-    fn a_session_follows_its_route_and_keeps_the_last_line() {
+    fn a_streamed_request_follows_every_phase_to_done() {
         let mut sessions = HashMap::new();
+        // connecting: a quiet route does not touch the line
+        track(&mut sessions, &route("started", "s1"), 0);
         track(&mut sessions, &route("attempt", "s1"), 0);
-        assert_eq!(sessions["s1"], "attempt · 0 B");
-        track(&mut sessions, &route("responding", "s1"), 0);
-        assert_eq!(sessions["s1"], "responding · 0 B");
-        track(&mut sessions, &route("done", "s1"), 0);
-        assert_eq!(sessions["s1"], "done · 0 B");
+        assert_eq!(sessions["s1"].line, "");
+        // the first content puts it on the line
+        let mut r = route("responding", "s1");
+        r.ttft_ms = 1200;
+        r.bytes = 400;
+        track(&mut sessions, &r, 0);
+        assert_eq!(sessions["s1"].line, "responding · 400 B · ttft 1.2s");
+        // and the line stays through done
+        r.phase = "done".into();
+        r.ms = 4000;
+        r.bytes = 5000;
+        r.est_tok = 300;
+        track(&mut sessions, &r, 0);
+        assert_eq!(
+            sessions["s1"].line,
+            "done · 4.9 KB ≈ 300 tok · ttft 1.2s · 107 tok/s · total 4.0s"
+        );
     }
 
     #[test]
-    fn a_route_without_a_session_is_ignored() {
+    fn a_quiet_helper_never_touches_the_line() {
+        let mut sessions = HashMap::new();
+        // the last real reply leaves its done line
+        let mut done = route("done", "s1");
+        done.id = "main".into();
+        done.bytes = 49_459;
+        done.ttft_ms = 800;
+        done.ms = 6755;
+        track(&mut sessions, &done, 0);
+        let kept = sessions["s1"].line.clone();
+        assert_eq!(kept, "done · 48.3 KB · ttft 0.8s · total 6.8s");
+
+        // a non-streamed helper call: started → attempt → progress with
+        // bytes but no ttft → attempt_done → done, a quiet success all
+        // the way; none of it may move the line
+        let helper = [
+            ("started", 0, 0),
+            ("attempt", 0, 0),
+            ("attempt", 0, 1252),
+            ("attempt_done", 2464, 1252),
+            ("done", 2490, 1252),
+        ];
+        for (phase, ms, bytes) in helper {
+            let mut h = route(phase, "s1");
+            h.id = "helper".into();
+            h.provider = "workbuddy".into();
+            h.model = "deepseek-v4.1-flash".into();
+            h.ms = ms;
+            h.bytes = bytes;
+            track(&mut sessions, &h, 0);
+            assert_eq!(sessions["s1"].line, kept, "phase {phase} moved the line");
+        }
+    }
+
+    #[test]
+    fn a_failure_shows_and_its_retry_follows() {
+        let mut sessions = HashMap::new();
+        let mut r = route("attempt_done", "s1");
+        r.failed = true;
+        r.error = "quota used up".into();
+        track(&mut sessions, &r, 0);
+        assert_eq!(
+            sessions["s1"].line,
+            "attempt_done · 0 B · error: quota used up"
+        );
+        // the route is on the line now, so its retry's connecting line shows
+        let mut a = route("attempt", "s1");
+        a.attempt = 2;
+        a.provider = "trae-cn".into();
+        a.model = "deepseek".into();
+        track(&mut sessions, &a, 0);
+        assert_eq!(
+            sessions["s1"].line,
+            "attempt: trae-cn/deepseek · 0 B · attempt 2"
+        );
+    }
+
+    #[test]
+    fn a_canceled_helper_leaves_the_line_alone() {
+        let mut sessions = HashMap::new();
+        let mut done = route("done", "s1");
+        done.id = "main".into();
+        done.bytes = 49_459;
+        done.ttft_ms = 800;
+        track(&mut sessions, &done, 0);
+        let kept = sessions["s1"].line.clone();
+        // a helper canceled before any content: bare error text, and the
+        // gateway's `failed` leaves cancellations out — it is still quiet
+        let mut c = route("done", "s1");
+        c.id = "helper".into();
+        c.error = "the agent canceled the request".into();
+        c.ms = 900;
+        track(&mut sessions, &c, 0);
+        assert_eq!(sessions["s1"].line, kept);
+    }
+
+    #[test]
+    fn a_shown_reply_keeps_showing_its_cancel() {
+        let mut sessions = HashMap::new();
+        let mut r = route("responding", "s1");
+        r.ttft_ms = 1000;
+        track(&mut sessions, &r, 0);
+        let mut c = route("done", "s1");
+        c.ttft_ms = 1000;
+        c.ms = 4000;
+        c.error = "the agent canceled the request".into();
+        track(&mut sessions, &c, 0);
+        assert_eq!(
+            sessions["s1"].line,
+            "done · 0 B · ttft 1.0s · total 4.0s · error: the agent canceled the request"
+        );
+    }
+
+    #[test]
+    fn a_quiet_route_that_streams_is_shown_from_the_first_content() {
+        let mut sessions = HashMap::new();
+        track(&mut sessions, &route("started", "s1"), 0);
+        let mut r = route("responding", "s1");
+        r.ttft_ms = 2685;
+        r.bytes = 473;
+        track(&mut sessions, &r, 0);
+        assert_eq!(sessions["s1"].line, "responding · 473 B · ttft 2.7s");
+    }
+
+    #[test]
+    fn a_route_without_a_session_or_id_is_ignored() {
         let mut sessions = HashMap::new();
         track(&mut sessions, &route("attempt", ""), 0);
+        let mut no_id = route("attempt", "s1");
+        no_id.id.clear();
+        track(&mut sessions, &no_id, 0);
         assert!(sessions.is_empty());
     }
 }

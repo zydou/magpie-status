@@ -22,16 +22,21 @@ The line is the gateway's own phase, untranslated, then the details the patched 
 started · 0 B
 attempt: sensenova/glm-5.3 · 0 B
 responding: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s
-attempt_done: trae-cn/deepseek · 21.5 KB ≈ 480 tok · attempt 2 · fallback · ttft 0.8s · error: quota used up
-done: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s
-dropped: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s
+attempt_done: trae-cn/deepseek · 21.5 KB ≈ 480 tok · attempt 2 · fallback · ttft 0.8s · 152 tok/s · total 2.8s · error: quota used up
+done: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s · 162 tok/s · total 3.4s
+done (compact): sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s · 162 tok/s · total 3.4s
+dropped: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s · 162 tok/s · total 3.4s
 ```
 
-- the byte count is always shown; the token estimate joins it once the gateway has learned a rate for that provider/model;
+- the byte count is always shown; the token estimate joins it once the gateway has learned a rate for that provider/model, as a raw count (`2300 tok`, never `2.3k`);
 - `attempt`/`fallback` appear only once a retry has happened;
 - `ttft` is the time to the first content byte;
+- `tok/s` is the estimate over the time spent generating (total minus ttft) — only a streamed reply has the numbers;
+- `total` is the request's (or finished try's) wall time; a non-streamed request tells just bytes and total;
+- the request's purpose is named in parentheses when the gateway knows one (`compact`, `agent_summary+inferred`, …);
 - `error` is the last try's error text, truncated at `error_max_chars` characters (0 keeps all of it);
-- a finished request keeps its line (`done`/`dropped`) until the session's next request replaces it.
+- a finished request keeps its line (`done`/`dropped`) until the session's next request replaces it;
+- only a request that showed a reply or failed is followed at all: a quiet non-streamed success — Claude Code's title-helper calls — never touches the line, so the last real reply's totals stay up. The same rule means a real request's `started`/`attempt` phases appear only once its first content does (the feed cannot tell the two apart before that).
 
 The tool targets this deployment's patched gateway
 ([cli-tools/magpie](https://github.com/zydou/cli-tools/tree/main/magpie)):
