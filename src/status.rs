@@ -166,7 +166,11 @@ impl Usage {
             tokens += point.input + point.output + point.cache_read;
             cost += point.cost;
         }
-        format!("{days}d {} Tokens ${:.1}", amount(tokens), cost)
+        format!(
+            "{days}d {} Tokens ${}",
+            amount(tokens),
+            trimmed(format!("{cost:.1}"))
+        )
     }
 }
 
@@ -176,10 +180,21 @@ impl Usage {
 fn amount(tokens: i64) -> String {
     let millions = tokens as f64 / 1e6;
     if (millions * 10.0).round() >= 10_000.0 {
-        format!("{:.2}B", tokens as f64 / 1e9)
+        format!("{}B", trimmed(format!("{:.2}", tokens as f64 / 1e9)))
     } else {
-        format!("{millions:.1}M")
+        format!("{}M", trimmed(format!("{millions:.1}")))
     }
+}
+
+/// A fixed-decimal number with its trailing zeros — and a decimal point
+/// left bare — taken off: `236.0` reads `236`, `1.10` reads `1.1`, and
+/// `1.00` reads `1`. A number with no decimal point is left alone.
+fn trimmed(number: String) -> String {
+    if !number.contains('.') {
+        return number;
+    }
+    let bare = number.trim_end_matches('0');
+    bare.strip_suffix('.').unwrap_or(bare).to_string()
 }
 
 #[cfg(test)]
@@ -218,7 +233,7 @@ mod tests {
     fn the_shipped_placeholder_names_every_window() {
         assert_eq!(
             render(DEFAULT_PLACEHOLDER, Some(&status(91))),
-            "magpie · 1d 1.2M Tokens $1.0 / 7d 8.4M Tokens $7.0 / 30d 36.0M Tokens $30.0 / 60d 72.0M Tokens $60.0 / 90d 108.0M Tokens $90.0"
+            "magpie · 1d 1.2M Tokens $1 / 7d 8.4M Tokens $7 / 30d 36M Tokens $30 / 60d 72M Tokens $60 / 90d 108M Tokens $90"
         );
     }
 
@@ -231,7 +246,7 @@ mod tests {
         };
         assert_eq!(
             render("{1d} / {90d}", Some(&st)),
-            "1d 12.0M Tokens $10.0 / 90d 1.08B Tokens $900.0"
+            "1d 12M Tokens $10 / 90d 1.08B Tokens $900"
         );
     }
 
@@ -240,16 +255,29 @@ mod tests {
         // 999.9M still reads in millions; 999.95M would read 1000.0M, so
         // it is a billion to two decimals instead
         assert_eq!(amount(999_940_000), "999.9M");
-        assert_eq!(amount(999_950_000), "1.00B");
-        assert_eq!(amount(1_000_000_000), "1.00B");
-        assert_eq!(amount(0), "0.0M");
+        assert_eq!(amount(999_950_000), "1B");
+        assert_eq!(amount(1_000_000_000), "1B");
+        assert_eq!(amount(0), "0M");
+    }
+
+    #[test]
+    fn a_trailing_zero_is_dropped() {
+        // the line keeps the decimals that say something and drops the
+        // ones that don't: 236.0 reads 236, 1.10 reads 1.1, 1.00 reads 1
+        assert_eq!(trimmed("236.0".into()), "236");
+        assert_eq!(trimmed("1.10".into()), "1.1");
+        assert_eq!(trimmed("1.00".into()), "1");
+        assert_eq!(trimmed("1.08".into()), "1.08");
+        assert_eq!(trimmed("112.9".into()), "112.9");
+        assert_eq!(trimmed("0".into()), "0");
+        assert_eq!(trimmed("900".into()), "900");
     }
 
     #[test]
     fn every_window_is_filled() {
         assert_eq!(
             render("{1d} {7d} {30d} {60d} {90d}", Some(&status(91))),
-            "1d 1.2M Tokens $1.0 7d 8.4M Tokens $7.0 30d 36.0M Tokens $30.0 60d 72.0M Tokens $60.0 90d 108.0M Tokens $90.0"
+            "1d 1.2M Tokens $1 7d 8.4M Tokens $7 30d 36M Tokens $30 60d 72M Tokens $60 90d 108M Tokens $90"
         );
     }
 
@@ -257,7 +285,7 @@ mod tests {
     fn a_short_series_sums_the_days_it_has() {
         assert_eq!(
             render("{30d} / {90d}", Some(&status(5))),
-            "30d 6.0M Tokens $5.0 / 90d 6.0M Tokens $5.0"
+            "30d 6M Tokens $5 / 90d 6M Tokens $5"
         );
     }
 
@@ -270,7 +298,7 @@ mod tests {
         };
         assert_eq!(
             render(DEFAULT_PLACEHOLDER, Some(&empty)),
-            "magpie · 1d 0.0M Tokens $0.0 / 7d 0.0M Tokens $0.0 / 30d 0.0M Tokens $0.0 / 60d 0.0M Tokens $0.0 / 90d 0.0M Tokens $0.0"
+            "magpie · 1d 0M Tokens $0 / 7d 0M Tokens $0 / 30d 0M Tokens $0 / 60d 0M Tokens $0 / 90d 0M Tokens $0"
         );
         // nothing read at all: the segments with variables go whole, and
         // only the template's literal words stay
