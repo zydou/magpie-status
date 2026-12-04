@@ -10,10 +10,11 @@
 //!
 //! The line is the user's: `placeholder` in config.toml is a template, and
 //! the variables are `{1d}`, `{7d}`, `{30d}`, `{60d}` and `{90d}`, each a
-//! window's tokens and cost (`7d 1122.8M Tokens $112.9`). A segment (a
-//! piece between ` · `) with a variable the gateway didn't answer is
-//! dropped whole, so an unreachable gateway reads as nothing rather than
-//! as holes.
+//! window's tokens and cost (`7d 1122.8M Tokens $112.9`). Tokens read in
+//! millions to one decimal, or in billions to two past a thousand
+//! millions. A segment (a piece between ` · `) with a variable the gateway
+//! didn't answer is dropped whole, so an unreachable gateway reads as
+//! nothing rather than as holes.
 
 use crate::sse;
 use serde::Deserialize;
@@ -165,7 +166,19 @@ impl Usage {
             tokens += point.input + point.output + point.cache_read;
             cost += point.cost;
         }
-        format!("{days}d {:.1}M Tokens ${:.1}", tokens as f64 / 1e6, cost)
+        format!("{days}d {} Tokens ${:.1}", amount(tokens), cost)
+    }
+}
+
+/// A token count as the line words it: millions to one decimal, and
+/// billions to two once the millions figure would read 1000.0 or more —
+/// the same value in a unit whose decimals still say something.
+fn amount(tokens: i64) -> String {
+    let millions = tokens as f64 / 1e6;
+    if (millions * 10.0).round() >= 10_000.0 {
+        format!("{:.2}B", tokens as f64 / 1e9)
+    } else {
+        format!("{millions:.1}M")
     }
 }
 
@@ -191,12 +204,45 @@ mod tests {
         }
     }
 
+    /// A day of heavy use: 12M tokens, $10.
+    fn heavy() -> Point {
+        Point {
+            input: 10_000_000,
+            output: 1_000_000,
+            cache_read: 1_000_000,
+            cost: 10.0,
+        }
+    }
+
     #[test]
     fn the_shipped_placeholder_names_every_window() {
         assert_eq!(
             render(DEFAULT_PLACEHOLDER, Some(&status(91))),
             "magpie · 1d 1.2M Tokens $1.0 / 7d 8.4M Tokens $7.0 / 30d 36.0M Tokens $30.0 / 60d 72.0M Tokens $60.0 / 90d 108.0M Tokens $90.0"
         );
+    }
+
+    #[test]
+    fn a_billion_tokens_read_in_billions() {
+        let st = Status {
+            usage: Some(Usage {
+                series: vec![heavy(); 91],
+            }),
+        };
+        assert_eq!(
+            render("{1d} / {90d}", Some(&st)),
+            "1d 12.0M Tokens $10.0 / 90d 1.08B Tokens $900.0"
+        );
+    }
+
+    #[test]
+    fn the_switch_to_billions_goes_by_the_millions_that_would_show() {
+        // 999.9M still reads in millions; 999.95M would read 1000.0M, so
+        // it is a billion to two decimals instead
+        assert_eq!(amount(999_940_000), "999.9M");
+        assert_eq!(amount(999_950_000), "1.00B");
+        assert_eq!(amount(1_000_000_000), "1.00B");
+        assert_eq!(amount(0), "0.0M");
     }
 
     #[test]

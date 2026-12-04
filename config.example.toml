@@ -11,10 +11,11 @@ error_max_chars = 0
 # from the gateway once for each new session (never polled). Variables:
 # {1d}, {7d}, {30d}, {60d}, {90d} are the tokens and cost over that many
 # calendar days, from one 90-day usage read. Tokens are input, output and
-# cache reads, in millions. A segment between " · " whose variable the
-# gateway didn't answer is dropped whole, so an unreachable gateway leaves
-# only the template's literal words. Empty shows nothing; a template with
-# no variable is shown as written and costs no read.
+# cache reads: millions to one decimal, billions to two past a thousand
+# millions. A segment between " · " whose variable the gateway didn't
+# answer is dropped whole, so an unreachable gateway leaves only the
+# template's literal words. Empty shows nothing; a template with no
+# variable is shown as written and costs no read.
 placeholder = "magpie · {1d} / {7d} / {30d} / {60d} / {90d}"
 
 # ── The line's look ──────────────────────────────────────────────────────
