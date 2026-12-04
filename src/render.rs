@@ -23,7 +23,7 @@
 //! the user's: `[style] order = [...]` and `[style.<field>] prefix /
 //! suffix` in config.toml, a missing key keeping the shipped default.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 /// The icons each figure leads with, ccline's Nerd Font set: a disk for
 /// the byte count, its clock for the time to first token, its speedometer
@@ -35,8 +35,7 @@ pub const ICON_TOTAL: char = '\u{e384}';
 
 /// One field's dressing: what leads and trails its value whenever the
 /// field is shown at all. An absent field shows neither.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Part {
     pub prefix: String,
     pub suffix: String,
@@ -98,8 +97,7 @@ pub enum Field {
 ///
 /// `order` names the fields in the order the line joins them; a field
 /// left out of it never shows — the way to hide one.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Style {
     pub order: Vec<Field>,
     pub phase: Part,
@@ -138,14 +136,76 @@ impl Default for Style {
             provider: Part::new(": ", ""),
             model: Part::new("/", ""),
             bytes: Part::new(format!(" {ICON_BYTES} "), ""),
-            tok: Part::new(" ≈ ", ""),
-            attempt: Part::new(" · ", ""),
+            tok: Part::new(" ≈ ", " tok"),
+            attempt: Part::new(" · attempt ", ""),
             fallback: Part::new(" · ", ""),
             ttft: Part::new(format!(" {ICON_TTFT} "), ""),
-            tps: Part::new(format!(" {ICON_TPS} "), ""),
+            tps: Part::new(format!(" {ICON_TPS} "), " tok/s"),
             total: Part::new(format!(" {ICON_TOTAL} "), ""),
-            error: Part::new(" · ", ""),
+            error: Part::new(" · error: ", ""),
         }
+    }
+}
+
+/// config.toml's `[style]`: every key optional, and a key given without
+/// its sibling keeps the sibling's shipped default — `[style.tok] prefix
+/// = " ~ "` alone leaves the suffix `" tok"` in place. (Serde's own
+/// `#[serde(default)]` would fill the missing sibling with an empty
+/// string instead, which is not the same thing.)
+impl<'de> Deserialize<'de> for Style {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Style, D::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct RawPart {
+            prefix: Option<String>,
+            suffix: Option<String>,
+        }
+
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Raw {
+            order: Option<Vec<Field>>,
+            phase: Option<RawPart>,
+            kind: Option<RawPart>,
+            provider: Option<RawPart>,
+            model: Option<RawPart>,
+            bytes: Option<RawPart>,
+            tok: Option<RawPart>,
+            attempt: Option<RawPart>,
+            fallback: Option<RawPart>,
+            ttft: Option<RawPart>,
+            tps: Option<RawPart>,
+            total: Option<RawPart>,
+            error: Option<RawPart>,
+        }
+
+        fn merge(base: Part, raw: Option<RawPart>) -> Part {
+            match raw {
+                Some(r) => Part {
+                    prefix: r.prefix.unwrap_or(base.prefix),
+                    suffix: r.suffix.unwrap_or(base.suffix),
+                },
+                None => base,
+            }
+        }
+
+        let raw = Raw::deserialize(d)?;
+        let base = Style::default();
+        Ok(Style {
+            order: raw.order.unwrap_or(base.order),
+            phase: merge(base.phase, raw.phase),
+            kind: merge(base.kind, raw.kind),
+            provider: merge(base.provider, raw.provider),
+            model: merge(base.model, raw.model),
+            bytes: merge(base.bytes, raw.bytes),
+            tok: merge(base.tok, raw.tok),
+            attempt: merge(base.attempt, raw.attempt),
+            fallback: merge(base.fallback, raw.fallback),
+            ttft: merge(base.ttft, raw.ttft),
+            tps: merge(base.tps, raw.tps),
+            total: merge(base.total, raw.total),
+            error: merge(base.error, raw.error),
+        })
     }
 }
 
@@ -194,10 +254,10 @@ impl Route {
                 }
                 Field::Bytes => text.push_str(&style.bytes.wrap(&fmt_bytes(self.bytes))),
                 Field::Tok if self.est_tok > 0 => {
-                    text.push_str(&style.tok.wrap(&format!("{} tok", self.est_tok)));
+                    text.push_str(&style.tok.wrap(&self.est_tok.to_string()));
                 }
                 Field::Attempt if self.attempt > 1 => {
-                    text.push_str(&style.attempt.wrap(&format!("attempt {}", self.attempt)));
+                    text.push_str(&style.attempt.wrap(&self.attempt.to_string()));
                 }
                 Field::Fallback if self.fallback => {
                     text.push_str(&style.fallback.wrap("fallback"));
@@ -208,14 +268,14 @@ impl Route {
                 }
                 Field::Tps => {
                     if let Some(rate) = self.tok_rate() {
-                        text.push_str(&style.tps.wrap(&format!("{rate} tok/s")));
+                        text.push_str(&style.tps.wrap(&rate.to_string()));
                     }
                 }
                 Field::Total if self.ms > 0 => {
                     text.push_str(&style.total.wrap(&fmt_secs(self.ms)));
                 }
                 Field::Error if !self.error.is_empty() => {
-                    let error = format!("error: {}", truncate(&self.error, error_max_chars));
+                    let error = truncate(&self.error, error_max_chars);
                     text.push_str(&style.error.wrap(&error));
                 }
                 _ => {}
@@ -501,17 +561,17 @@ mod tests {
             provider: Part::new(" ", "!"),
             model: Part::new("|", ""),
             bytes: Part::new("b=", ""),
-            tok: Part::new(" t=", ""),
-            attempt: Part::new(" a=", ""),
+            tok: Part::new(" t=", "T"),
+            attempt: Part::new(" a=", "A"),
             fallback: Part::new(" ", ""),
             ttft: Part::new(" f=", ""),
-            tps: Part::new(" r=", ""),
+            tps: Part::new(" r=", "R"),
             total: Part::new(" e=", ""),
             error: Part::new(" !", ""),
         };
         assert_eq!(
             r.line(0, &style),
-            "<done>[compact] p!|mb=2 KB t=300 tok a=attempt 2 fallback f=1.5s r=120 tok/s e=4.0s"
+            "<done>[compact] p!|mb=2 KB t=300T a=2A fallback f=1.5s r=120R e=4.0s"
         );
     }
 
@@ -546,6 +606,37 @@ mod tests {
         // a field left out of the order never shows
         style.order = vec![Field::Phase, Field::Bytes];
         assert_eq!(r.line(0, &style), format!("done {ICON_BYTES} 2 KB"));
+    }
+
+    #[test]
+    fn a_partial_style_keeps_each_unwritten_key() {
+        // only a prefix given: the sibling suffix keeps its default
+        let style: Style =
+            toml::from_str("[tok]\nprefix = \" ~ \"\n\n[attempt]\nsuffix = \"!\"\n").unwrap();
+        assert_eq!(style.tok.prefix, " ~ ");
+        assert_eq!(style.tok.suffix, " tok");
+        assert_eq!(style.attempt.prefix, " · attempt ");
+        assert_eq!(style.attempt.suffix, "!");
+        // and the untouched fields are the shipped ones
+        assert_eq!(style.ttft, Style::default().ttft);
+        assert_eq!(style.order, Style::default().order);
+        // the labels are the config's now: drop them and the numbers stand
+        // bare
+        let mut r = route("done");
+        r.est_tok = 300;
+        r.ttft_ms = 1500;
+        r.ms = 4000;
+        let bare: Style = toml::from_str(
+            "[tok]\nsuffix = \"\"\n\n[tps]\nsuffix = \"\"\n\n[attempt]\nprefix = \" \"\n",
+        )
+        .unwrap();
+        r.attempt = 2;
+        assert_eq!(
+            r.line(0, &bare),
+            format!(
+                "done {ICON_BYTES} 0 B ≈ 300 2 {ICON_TTFT} 1.5s {ICON_TPS} 120 {ICON_TOTAL} 4.0s"
+            )
+        );
     }
 
     #[test]

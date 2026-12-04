@@ -57,14 +57,14 @@ suffix = ""
 
 [style.tok]
 prefix = " ~ "
-suffix = ""
+suffix = " tok"
 
 [style.ttft]
 prefix = "  "
 suffix = ""
 ```
 
-`prefix` and `suffix` wrap a field's value whenever the field is shown at all — an estimate still 0, a retry that hasn't happened, or an empty error show neither. Missing keys keep the shipped look. The shipped defaults, as TOML:
+`prefix` and `suffix` wrap a field's value whenever the field is shown at all — an estimate still 0, a retry that hasn't happened, or an empty error show neither. The values are bare: every word and unit (`tok`, `tok/s`, `attempt`, `error:`) is part of a prefix or suffix, so a field can read any way you like. Missing keys keep the shipped look — a key given alone keeps its sibling's default (`[style.tok] prefix = " ~ "` alone leaves `suffix = " tok"`). The shipped defaults, as TOML:
 
 ```toml
 [style]

@@ -159,7 +159,10 @@ mod tests {
         assert_eq!(c.style.bytes.suffix, "");
         assert_eq!(c.style.tok.prefix, " ~ ");
         let shipped = Style::default();
-        assert_eq!(c.style.tok.suffix, shipped.tok.suffix);
+        // the given prefix wins, the sibling suffix keeps the shipped
+        // " tok"
+        assert_eq!(c.style.tok.suffix, " tok");
+        assert_eq!(shipped.tok.suffix, " tok");
         assert_eq!(c.style.ttft, shipped.ttft);
         assert_eq!(c.style.provider, shipped.provider);
         assert_eq!(c.style.model, shipped.model);
