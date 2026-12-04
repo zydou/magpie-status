@@ -35,7 +35,7 @@ dropped: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s �
 - the request's purpose is named in parentheses when the gateway knows one (`compact`, `agent_summary+inferred`, …);
 - `error` is the last try's error text, truncated at `error_max_chars` characters (0 keeps all of it);
 - a finished request keeps its line (`done`/`dropped`) until the session's next request replaces it;
-- a session with no request yet reads `placeholder` (default `idle`), so a fresh session's item isn't blank; `placeholder = ""` shows nothing instead;
+- a session with no request yet reads `placeholder`, a template filled from the gateway **once per new session** (never polled): `{calls}`, `{errors}`, `{cost}` and `{sessions}` are today's usage from `/v1/magpie/usage?period=today`, `{accounts}` the gateway's own quota line from `/v1/magpie/statusline`. The shipped value is `magpie · {calls} calls · {cost} · {accounts}`. A segment between ` · ` whose variable the gateway didn't answer is dropped whole, so an unreachable gateway leaves only the template's literal words; `placeholder = ""` shows nothing, and a template with no variable (`idle`) is shown as written and costs no read;
 - only a request that showed a reply or failed is followed at all: a quiet non-streamed success — Claude Code's title-helper calls — never touches the line, so the last real reply's totals stay up. The same rule means a real request's `started`/`attempt` phases appear only once its first content does (the feed cannot tell the two apart before that).
 
 The tool targets this deployment's patched gateway

@@ -7,7 +7,9 @@
 //! owner can connect. Either way binding is the single-instance gate (a
 //! second bind gets EADDRINUSE) and connecting is the liveness probe.
 
-use crate::render::{Route, Style};
+use crate::config::Config;
+use crate::render::Route;
+use crate::status::{self, Status};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
@@ -16,17 +18,25 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// What the daemon keeps: every session's line, the ids of the routes
-/// allowed to move it, and the dressing a read renders with. A route
-/// earns the line by showing a reply or failing; a quiet success (a
-/// non-streamed helper call) never touches it.
+/// allowed to move it, the configuration a read renders with, and the
+/// gateway's state for the line a session shows before its first request.
+/// A route earns the line by showing a reply or failing; a quiet success
+/// (a non-streamed helper call) never touches it.
 pub struct State {
     pub sessions: HashMap<String, Session>,
-    /// The last configuration's style and error cap — a read that catches
-    /// config.toml mid-edit keeps drawing with the last good pair.
-    pub style: Style,
-    pub error_max_chars: usize,
-    /// What a session with no request yet reads; empty shows nothing.
-    pub placeholder: String,
+    /// The last configuration read — a read that catches config.toml
+    /// mid-edit keeps drawing with the last good one.
+    pub cfg: Arc<Config>,
+    /// The gateway's state, read for the first session that asks and
+    /// again for each session after; never polled. None until a read
+    /// answers.
+    pub status: Option<Status>,
+    /// Sessions already given their one read, so a session that stays
+    /// idle doesn't ask again every second.
+    pub read: HashSet<String>,
+    /// A read is out: another session asking joins it rather than
+    /// starting a second.
+    pub reading: bool,
 }
 
 /// One session's line and the routes that may update it while they run.
@@ -119,7 +129,9 @@ pub fn serve() -> std::io::Result<Endpoint> {
 
 /// Answer one request per connection: `S <session>` → the line (empty
 /// when none or stale), `P` → the pid, `L` → the log ring, `Q` → the pid,
-/// then exit. Only this user's processes are answered.
+/// then exit. Only this user's processes are answered. Each connection
+/// has its own thread: a session's first ask may wait on the gateway's
+/// state, and the status line's next call must not queue behind it.
 pub fn spawn_server(endpoint: Endpoint, state: Arc<Mutex<State>>) {
     let Endpoint {
         listener,
@@ -132,48 +144,97 @@ pub fn spawn_server(endpoint: Endpoint, state: Arc<Mutex<State>>) {
             if peer_uid(&conn) != Some(crate::config::uid()) {
                 continue;
             }
-            let _ = conn.set_read_timeout(Some(Duration::from_secs(1)));
-            let mut line = String::new();
-            {
-                let mut r = BufReader::new(&conn);
-                if r.read_line(&mut line).is_err() {
-                    continue;
-                }
-            }
-            let mut reply = String::new();
-            let mut quit = false;
-            let mut cmd = line.trim_end().splitn(2, ' ');
-            match (cmd.next(), cmd.next()) {
-                (Some("S"), Some(session)) => {
-                    let st = state.lock().unwrap();
-                    match st.sessions.get(session).and_then(|s| s.route.as_ref()) {
-                        Some(route) => reply = route.line(st.error_max_chars, &st.style),
-                        // no request yet: the placeholder stands in, so a
-                        // fresh session's status line isn't blank
-                        None => reply = st.placeholder.clone(),
-                    }
-                }
-                (Some("P"), _) => reply = std::process::id().to_string(),
-                (Some("Q"), _) => {
-                    reply = std::process::id().to_string();
-                    quit = true;
-                }
-                (Some("L"), _) => reply = crate::logging::recent().join("\n"),
-                _ => {}
-            }
-            let mut conn = conn;
-            let _ = conn.write_all(reply.as_bytes());
-            let _ = conn.write_all(b"\n");
-            let _ = conn.flush();
-            if quit {
-                // the SSE thread is blocked in its read; nothing is
-                // half-written that matters, and the endpoint goes with
-                // the process (Linux) or is removed here (macOS)
-                cleanup();
-                std::process::exit(0);
-            }
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || answer(conn, &state));
         }
     });
+}
+
+/// One connection's whole exchange.
+fn answer(conn: UnixStream, state: &Arc<Mutex<State>>) {
+    let _ = conn.set_read_timeout(Some(Duration::from_secs(1)));
+    let mut line = String::new();
+    {
+        let mut r = BufReader::new(&conn);
+        if r.read_line(&mut line).is_err() {
+            return;
+        }
+    }
+    let mut reply = String::new();
+    let mut quit = false;
+    let mut cmd = line.trim_end().splitn(2, ' ');
+    match (cmd.next(), cmd.next()) {
+        (Some("S"), Some(session)) => reply = line_for(state, session),
+        (Some("P"), _) => reply = std::process::id().to_string(),
+        (Some("Q"), _) => {
+            reply = std::process::id().to_string();
+            quit = true;
+        }
+        (Some("L"), _) => reply = crate::logging::recent().join("\n"),
+        _ => {}
+    }
+    let mut conn = conn;
+    let _ = conn.write_all(reply.as_bytes());
+    let _ = conn.write_all(b"\n");
+    let _ = conn.flush();
+    if quit {
+        // the SSE thread is blocked in its read; nothing is half-written
+        // that matters, and the endpoint goes with the process (Linux) or
+        // is removed here (macOS)
+        cleanup();
+        std::process::exit(0);
+    }
+}
+
+/// How long the first ask of a session waits for the gateway's state:
+/// the status line's own budget, so a slow gateway costs one late line
+/// rather than a blank one for a second.
+const FIRST_WAIT: Duration = Duration::from_millis(1200);
+
+/// A session's line: its route's, or the placeholder. A session with no
+/// line yet gets the gateway's state read for it — once, here, and never
+/// again for that session, so the greeting is a reading rather than a
+/// poll. The first ask waits up to `FIRST_WAIT` for it; a later session's
+/// ask takes what the daemon holds and refreshes it in the background.
+/// A placeholder that names no variable is its own text and reads nothing.
+fn line_for(state: &Arc<Mutex<State>>, session: &str) -> String {
+    let (cfg, wait) = {
+        let mut st = state.lock().unwrap();
+        if let Some(route) = st.sessions.get(session).and_then(|s| s.route.as_ref()) {
+            return route.line(st.cfg.error_max_chars, &st.cfg.style);
+        }
+        if !status::wants(&st.cfg.placeholder) {
+            return st.cfg.placeholder.clone();
+        }
+        // this session's one read, unless one is already out: a session
+        // that asked while another's read was out is not marked read, so
+        // its next ask (a second later) takes the landed state
+        let first = st.status.is_none();
+        let mut wait = None;
+        if !st.reading && st.read.insert(session.to_string()) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            st.reading = true;
+            let cfg = Arc::clone(&st.cfg);
+            let state = Arc::clone(state);
+            std::thread::spawn(move || {
+                let status = status::fetch(&cfg.base_url, &cfg.key);
+                let mut st = state.lock().unwrap();
+                st.status = Some(status);
+                st.reading = false;
+                // the waiter may be gone; the read stands either way
+                let _ = tx.send(());
+            });
+            if first {
+                wait = Some(rx);
+            }
+        }
+        (Arc::clone(&st.cfg), wait)
+    };
+    if let Some(rx) = wait {
+        let _ = rx.recv_timeout(FIRST_WAIT);
+    }
+    let st = state.lock().unwrap();
+    status::render(&cfg.placeholder, st.status.as_ref())
 }
 
 /// Remove the socket file on the way out (macOS only; a no-op on Linux,
@@ -324,6 +385,7 @@ fn peer_uid(s: &UnixStream) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::Style;
 
     /// The whole channel over a real socket: bind, serve, query a line, a
     /// pid and the log ring, then stop. Runs on every target's native
@@ -359,9 +421,16 @@ mod tests {
                     ..Default::default()
                 },
             )]),
-            style: Style::default(),
-            error_max_chars: 0,
-            placeholder: "idle".into(),
+            cfg: Arc::new(crate::config::Config {
+                base_url: "https://gw.example/magpie".into(),
+                key: "k".into(),
+                error_max_chars: 0,
+                style: Style::default(),
+                placeholder: "idle".into(),
+            }),
+            status: None,
+            read: HashSet::new(),
+            reading: false,
         }));
         spawn_server(endpoint, state);
 
@@ -370,7 +439,9 @@ mod tests {
             crate::render::ICON_BYTES
         );
         assert_eq!(line("s1").as_deref(), Some(expected.as_str()));
-        // no request yet: the placeholder stands in
+        // no request yet: the placeholder as the state was last read. This
+        // template names no variable, so it is its own text whatever the
+        // read answered (it goes to gw.example and fails here).
         assert_eq!(line("nope").as_deref(), Some("idle"));
         assert!(pid().is_some());
         assert!(logs().is_some());

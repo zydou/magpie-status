@@ -21,7 +21,7 @@ use crate::ipc::{self, Session, State};
 use crate::logging;
 use crate::render::Route;
 use crate::sse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -51,9 +51,10 @@ pub fn run_daemon() -> ExitCode {
     };
     let state = Arc::new(Mutex::new(State {
         sessions: HashMap::new(),
-        style: cfg.style.clone(),
-        error_max_chars: cfg.error_max_chars,
-        placeholder: cfg.placeholder.clone(),
+        cfg: Arc::new(cfg.clone()),
+        status: None,
+        read: HashSet::new(),
+        reading: false,
     }));
     ipc::spawn_server(listener, Arc::clone(&state));
     logging::log(
@@ -88,10 +89,7 @@ impl Feed {
             // and a new style dresses the stored lines from the next read on
             if let Ok(c) = Config::load(&config::config_dir()) {
                 self.cfg = c;
-                let mut st = self.state.lock().unwrap();
-                st.style = self.cfg.style.clone();
-                st.error_max_chars = self.cfg.error_max_chars;
-                st.placeholder = self.cfg.placeholder.clone();
+                self.state.lock().unwrap().cfg = Arc::new(self.cfg.clone());
             }
             if self.cycle(&http) {
                 self.backoff = Duration::from_secs(1);

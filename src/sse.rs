@@ -59,6 +59,25 @@ pub struct Sse {
     reader: BufReader<ureq::BodyReader<'static>>,
 }
 
+/// One GET read whole, within `within` from connect to the last byte:
+/// the body as text, None on any failure or a non-200. It builds its own
+/// agent for the deadline, since both of the daemon's carry a longer one.
+pub fn get(url: &str, key: &str, within: Duration) -> Option<String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(within))
+        .build()
+        .into();
+    let resp = agent
+        .get(url)
+        .header("Authorization", &format!("Bearer {key}"))
+        .call()
+        .ok()?;
+    (resp.status().as_u16() == 200)
+        .then(|| resp.into_body().read_to_string().ok())
+        .flatten()
+}
+
 impl Http {
     /// Open the stream after `cursor`. Err carries the HTTP status (0 for
     /// a transport failure). The open goes out on the stream agent, whose

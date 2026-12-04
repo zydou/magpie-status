@@ -25,6 +25,7 @@ mod logging;
 mod render;
 mod spawn;
 mod sse;
+mod status;
 
 use std::process::ExitCode;
 

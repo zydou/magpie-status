@@ -7,8 +7,14 @@ key = "sk-magpie-your-read-only-key"
 # all of it. The line is cut with "…" when it is longer.
 error_max_chars = 0
 
-# What the line reads before a session's first request. Empty shows nothing.
-placeholder = "idle"
+# What the line reads before a session's first request — a template, filled
+# from the gateway once for each new session (never polled). Variables:
+# {calls}, {errors}, {cost}, {sessions} are today's usage, {accounts} the
+# gateway's own quota line. A segment between " · " whose variable the
+# gateway didn't answer is dropped whole, so an unreachable gateway leaves
+# only the template's literal words. Empty shows nothing; a template with
+# no variable is shown as written and costs no read.
+placeholder = "magpie · {calls} calls · {cost} · {accounts}"
 
 # ── The line's look ──────────────────────────────────────────────────────
 # Both the order of the fields and each field's dressing are yours. A field

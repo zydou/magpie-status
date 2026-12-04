@@ -1,13 +1,14 @@
 //! Configuration, and the session id in Claude Code's status JSON.
 
 use crate::render::Style;
+use crate::status::DEFAULT_PLACEHOLDER;
 use serde::Deserialize;
 use std::path::PathBuf;
 
 /// The configuration, read fresh by the daemon on every reconnect so a
 /// change never needs a restart (htb's rule: a typo'd config is an error
 /// to exit on, not a state to sit in).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Config {
     pub base_url: String,
     pub key: String,
@@ -15,8 +16,9 @@ pub struct Config {
     pub error_max_chars: usize,
     /// Each line field's prefix and suffix.
     pub style: Style,
-    /// What the line reads before a session's first request; empty shows
-    /// nothing at all.
+    /// The template a session with no request yet reads: its text with
+    /// `{calls}`, `{errors}`, `{cost}`, `{sessions}` and `{accounts}`
+    /// filled from the gateway; empty shows nothing at all.
     pub placeholder: String,
 }
 
@@ -53,7 +55,7 @@ impl Config {
             key: v.key,
             error_max_chars: v.error_max_chars.max(0) as usize,
             style: v.style,
-            placeholder: v.placeholder.unwrap_or_else(|| "idle".into()),
+            placeholder: v.placeholder.unwrap_or_else(|| DEFAULT_PLACEHOLDER.into()),
         })
     }
 }
