@@ -27,7 +27,7 @@ pub struct State {
     /// The last configuration read — a read that catches config.toml
     /// mid-edit keeps drawing with the last good one.
     pub cfg: Arc<Config>,
-    /// The gateway's state, read for the first session that asks and
+    /// The gateway's usage, read once for the first session that asks and
     /// again for each session after; never polled. None until a read
     /// answers.
     pub status: Option<Status>,
@@ -208,7 +208,9 @@ fn line_for(state: &Arc<Mutex<State>>, session: &str) -> String {
         }
         // this session's one read, unless one is already out: a session
         // that asked while another's read was out is not marked read, so
-        // its next ask (a second later) takes the landed state
+        // its next ask (a second later) takes the landed state. Only the
+        // daemon's first ask waits; after that a read is refreshed in the
+        // background and the line shows what the daemon holds.
         let first = st.status.is_none();
         let mut wait = None;
         if !st.reading && st.read.insert(session.to_string()) {

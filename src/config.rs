@@ -17,8 +17,8 @@ pub struct Config {
     /// Each line field's prefix and suffix.
     pub style: Style,
     /// The template a session with no request yet reads: its text with
-    /// `{calls}`, `{errors}`, `{cost}`, `{sessions}` and `{accounts}`
-    /// filled from the gateway; empty shows nothing at all.
+    /// `{1d}`, `{7d}`, `{30d}`, `{60d}` and `{90d}` filled from the
+    /// gateway's usage; empty shows nothing at all.
     pub placeholder: String,
 }
 
