@@ -1,5 +1,7 @@
 //! Configuration, and the session id in Claude Code's status JSON.
 
+use crate::render::Style;
+use serde::Deserialize;
 use std::path::PathBuf;
 
 /// The configuration, read fresh by the daemon on every reconnect so a
@@ -11,6 +13,18 @@ pub struct Config {
     pub key: String,
     /// Characters of a try's error text the line keeps, 0 for all of it.
     pub error_max_chars: usize,
+    /// Each line field's prefix and suffix.
+    pub style: Style,
+}
+
+/// config.toml as written: everything optional but the address and key.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Raw {
+    base_url: String,
+    key: String,
+    error_max_chars: i64,
+    style: Style,
 }
 
 impl Config {
@@ -18,36 +32,23 @@ impl Config {
     /// that can't reach the gateway has nothing to be, so it exits with
     /// the key named rather than spinning.
     pub fn load(dir: &std::path::Path) -> Result<Config, String> {
-        let raw = std::fs::read_to_string(dir.join("config.toml"))
-            .map_err(|e| format!("cannot read {}: {e}", dir.join("config.toml").display()))?;
-        let v: toml::Value =
+        let path = dir.join("config.toml");
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let v: Raw =
             toml::from_str(&raw).map_err(|e| format!("config.toml is not valid TOML: {e}"))?;
-        let base_url = v
-            .get("base_url")
-            .and_then(|x| x.as_str())
-            .unwrap_or_default()
-            .trim_end_matches('/')
-            .to_string();
-        let key = v
-            .get("key")
-            .and_then(|x| x.as_str())
-            .unwrap_or_default()
-            .to_string();
+        let base_url = v.base_url.trim_end_matches('/').to_string();
         if base_url.is_empty() {
             return Err("config.toml: base_url is required — the magpie gateway's address, https://host:port".into());
         }
-        if key.is_empty() {
+        if v.key.is_empty() {
             return Err("config.toml: key is required — a read-only gateway key (magpie gateway-key add <name> --read-only)".into());
         }
-        let error_max_chars = v
-            .get("error_max_chars")
-            .and_then(|x| x.as_integer())
-            .map(|x| x.max(0) as usize)
-            .unwrap_or(0);
         Ok(Config {
             base_url,
-            key,
-            error_max_chars,
+            key: v.key,
+            error_max_chars: v.error_max_chars.max(0) as usize,
+            style: v.style,
         })
     }
 }
@@ -134,6 +135,36 @@ pub fn session_of(input: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::Field;
+
+    #[test]
+    fn the_style_is_read_and_missing_keys_keep_the_shipped_look() {
+        let dir = std::env::temp_dir().join(format!("magpie-status-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            "base_url = \"https://gw.example/magpie/\"\nkey = \"k\"\n\n[style]\norder = [\"provider\", \"model\", \"bytes\"]\n\n[style.bytes]\nprefix = \"\"\n\n[style.tok]\nprefix = \" ~ \"\n",
+        )
+        .unwrap();
+        let c = Config::load(&dir).unwrap();
+        // the trailing slash of the address is trimmed, as before
+        assert_eq!(c.base_url, "https://gw.example/magpie");
+        assert_eq!(
+            c.style.order,
+            vec![Field::Provider, Field::Model, Field::Bytes]
+        );
+        // a given key wins; its unset sibling and the other fields keep
+        // the shipped look
+        assert_eq!(c.style.bytes.prefix, "");
+        assert_eq!(c.style.bytes.suffix, "");
+        assert_eq!(c.style.tok.prefix, " ~ ");
+        let shipped = Style::default();
+        assert_eq!(c.style.tok.suffix, shipped.tok.suffix);
+        assert_eq!(c.style.ttft, shipped.ttft);
+        assert_eq!(c.style.provider, shipped.provider);
+        assert_eq!(c.style.model, shipped.model);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn finds_the_session() {

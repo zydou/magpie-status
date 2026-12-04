@@ -7,6 +7,7 @@
 //! owner can connect. Either way binding is the single-instance gate (a
 //! second bind gets EADDRINUSE) and connecting is the liveness probe.
 
+use crate::render::{Route, Style};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
@@ -14,17 +15,24 @@ use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// What the daemon keeps: every session's line, and the ids of the routes
-/// allowed to move it. A route earns that by showing a reply or failing;
-/// a quiet success (a non-streamed helper call) never touches the line.
+/// What the daemon keeps: every session's line, the ids of the routes
+/// allowed to move it, and the dressing a read renders with. A route
+/// earns the line by showing a reply or failing; a quiet success (a
+/// non-streamed helper call) never touches it.
 pub struct State {
     pub sessions: HashMap<String, Session>,
+    /// The last configuration's style and error cap — a read that catches
+    /// config.toml mid-edit keeps drawing with the last good pair.
+    pub style: Style,
+    pub error_max_chars: usize,
 }
 
 /// One session's line and the routes that may update it while they run.
 #[derive(Default)]
 pub struct Session {
-    pub line: String,
+    /// The route the line renders, as it last came; None until one showed
+    /// a reply or failed.
+    pub route: Option<Route>,
     /// Route ids that have shown a reply or a failure; theirs are the
     /// only lines — and the only retry lines — the session displays.
     pub shown: HashSet<String>,
@@ -136,8 +144,8 @@ pub fn spawn_server(endpoint: Endpoint, state: Arc<Mutex<State>>) {
             match (cmd.next(), cmd.next()) {
                 (Some("S"), Some(session)) => {
                     let st = state.lock().unwrap();
-                    if let Some(s) = st.sessions.get(session) {
-                        reply = s.line.clone();
+                    if let Some(route) = st.sessions.get(session).and_then(|s| s.route.as_ref()) {
+                        reply = route.line(st.error_max_chars, &st.style);
                     }
                 }
                 (Some("P"), _) => reply = std::process::id().to_string(),
@@ -335,17 +343,27 @@ mod tests {
             sessions: HashMap::from([(
                 "s1".to_string(),
                 Session {
-                    line: "responding: p/m · 123 B ≈ 50 tok".to_string(),
+                    route: Some(Route {
+                        phase: "responding".into(),
+                        provider: "p".into(),
+                        model: "m".into(),
+                        bytes: 123,
+                        est_tok: 50,
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 },
             )]),
+            style: Style::default(),
+            error_max_chars: 0,
         }));
         spawn_server(endpoint, state);
 
-        assert_eq!(
-            line("s1").as_deref(),
-            Some("responding: p/m · 123 B ≈ 50 tok")
+        let expected = format!(
+            "responding: p/m {} 123 B ≈ 50 tok",
+            crate::render::ICON_BYTES
         );
+        assert_eq!(line("s1").as_deref(), Some(expected.as_str()));
         assert_eq!(line("nope"), None);
         assert!(pid().is_some());
         assert!(logs().is_some());

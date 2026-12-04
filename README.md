@@ -19,20 +19,19 @@ Either way a `connect` is the liveness probe, and only this uid's processes are 
 The line is the gateway's own phase, untranslated, then the details the patched feed carries:
 
 ```text
-started · 0 B
-attempt: sensenova/glm-5.3 · 0 B
-responding: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s
-attempt_done: trae-cn/deepseek · 21.5 KB ≈ 480 tok · attempt 2 · fallback · ttft 0.8s · 152 tok/s · total 2.8s · error: quota used up
-done: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s · 162 tok/s · total 3.4s
-done (compact): sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s · 162 tok/s · total 3.4s
-dropped: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s · 162 tok/s · total 3.4s
+started 󰳿 0 B
+attempt: sensenova/glm-5.3 󰳿 0 B
+responding: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s
+attempt_done: trae-cn/deepseek 󰳿 21.5 KB ≈ 480 tok · attempt 2 · fallback 󰉑 0.8s 󰓅 152 tok/s 󰎄 2.8s · error: quota used up
+done: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s 󰎄 3.4s
+done (compact): sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s 󰎄 3.4s
+dropped: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s 󰎄 3.4s
 ```
 
-- the byte count is always shown; the token estimate joins it once the gateway has learned a rate for that provider/model, as a raw count (`2300 tok`, never `2.3k`);
+- the byte count is always shown, led by 󰳿; the token estimate joins it once the gateway has learned a rate for that provider/model, as a raw count (`2300 tok`, never `2.3k`);
 - `attempt`/`fallback` appear only once a retry has happened;
-- `ttft` is the time to the first content byte;
-- `tok/s` is the estimate over the time spent generating (total minus ttft) — only a streamed reply has the numbers;
-- `total` is the request's (or finished try's) wall time; a non-streamed request tells just bytes and total;
+- 󰉑 is the time to the first content byte, and 󰓅 the generation rate (the estimate over total minus ttft) — only a streamed reply has the numbers;
+- 󰎄 is the request's (or finished try's) wall time; a non-streamed request tells just bytes and total;
 - the request's purpose is named in parentheses when the gateway knows one (`compact`, `agent_summary+inferred`, …);
 - `error` is the last try's error text, truncated at `error_max_chars` characters (0 keeps all of it);
 - a finished request keeps its line (`done`/`dropped`) until the session's next request replaces it;
@@ -41,6 +40,62 @@ dropped: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s · 162 tok/s · t
 The tool targets this deployment's patched gateway
 ([cli-tools/magpie](https://github.com/zydou/cli-tools/tree/main/magpie)):
 the route-events feed there tells each route's session, the try's error text, and streams a `route_progress` event with the reply's running bytes / estimated tokens. There is no fallback for an unpatched gateway — it tells no session, so the map stays empty and the status item stays blank. That is the honest answer when the two versions don't match.
+
+## Styling the line
+
+Both the order of the fields and each field's dressing are yours, in `config.toml`. A field left out of `order` never shows:
+
+```toml
+[style]
+# phase, kind, provider, model, bytes, tok, attempt, fallback, ttft, tps,
+# total, error
+order = ["provider", "model", "bytes", "tok", "ttft", "tps", "total"]
+
+[style.bytes]
+prefix = ""
+suffix = ""
+
+[style.tok]
+prefix = " ~ "
+suffix = ""
+
+[style.ttft]
+prefix = "  "
+suffix = ""
+```
+
+`prefix` and `suffix` wrap a field's value whenever the field is shown at all — an estimate still 0, a retry that hasn't happened, or an empty error show neither. Missing keys keep the shipped look. The shipped defaults, as TOML:
+
+```toml
+[style]
+order = ["phase", "kind", "provider", "model", "bytes", "tok", "attempt", "fallback", "ttft", "tps", "total", "error"]
+
+[style.kind]     # shown only when the gateway names the request's purpose
+prefix = " ("
+suffix = ")"
+[style.provider]
+prefix = ": "
+[style.model]
+prefix = "/"
+[style.bytes]
+prefix = " 󰳿 "
+[style.tok]
+prefix = " ≈ "
+[style.attempt]
+prefix = " · "
+[style.fallback]
+prefix = " · "
+[style.ttft]
+prefix = " 󰉑 "
+[style.tps]
+prefix = " 󰓅 "
+[style.total]
+prefix = " 󰎄 "
+[style.error]
+prefix = " · "
+```
+
+The style is read with the rest of the config, so a change lands on the daemon's next (re)connect — `magpie-status restart` applies it at once. The render path itself never reads config.toml.
 
 ## Setup
 

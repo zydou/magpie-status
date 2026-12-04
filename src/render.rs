@@ -10,15 +10,144 @@
 //! request replaces it.
 //!
 //! ```text
-//! started · 0 B
-//! attempt: sensenova/glm-5.3 · 0 B
-//! responding: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s
-//! attempt_done: trae-cn/deepseek · 21.5 KB ≈ 480 tok · attempt 2 · fallback · ttft 0.8s · 152 tok/s · total 2.8s · error: quota used up
-//! done: sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s · 162 tok/s · total 3.4s
-//! done (compact): sensenova/glm-5.3 · 12.1 KB ≈ 234 tok · ttft 1.9s · 162 tok/s · total 3.4s
+//! started 󰳿 0 B
+//! attempt: sensenova/glm-5.3 󰳿 0 B
+//! responding: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok  1.9s 󰓅 162 tok/s
+//! attempt_done: trae-cn/deepseek 󰳿 21.5 KB ≈ 480 tok · attempt 2 · fallback  0.8s 󰓅 152 tok/s  2.8s · error: quota used up
+//! done: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok  1.9s 󰓅 162 tok/s  3.4s
+//! done (compact): sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok  1.9s 󰓅 162 tok/s  3.4s
 //! ```
+//!
+//! Both the order of the fields and each field's dressing — the text
+//! before and after its value, spaces, separators and icons alike — are
+//! the user's: `[style] order = [...]` and `[style.<field>] prefix /
+//! suffix` in config.toml, a missing key keeping the shipped default.
 
 use serde::Deserialize;
+
+/// The icons each figure leads with, ccline's Nerd Font set: a disk for
+/// the byte count, its clock for the time to first token, its speedometer
+/// for the rate, and a timer for the total.
+pub const ICON_BYTES: char = '\u{f0cff}';
+pub const ICON_TTFT: char = '\u{f251}';
+pub const ICON_TPS: char = '\u{f04c5}';
+pub const ICON_TOTAL: char = '\u{e384}';
+
+/// One field's dressing: what leads and trails its value whenever the
+/// field is shown at all. An absent field shows neither.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Part {
+    pub prefix: String,
+    pub suffix: String,
+}
+
+impl Part {
+    fn new(prefix: impl Into<String>, suffix: impl Into<String>) -> Part {
+        Part {
+            prefix: prefix.into(),
+            suffix: suffix.into(),
+        }
+    }
+
+    fn wrap(&self, value: &str) -> String {
+        format!("{}{value}{}", self.prefix, self.suffix)
+    }
+}
+
+impl Default for Part {
+    fn default() -> Part {
+        Part::new("", "")
+    }
+}
+
+/// A field of the line, by its config name (`order = ["provider", "model",
+/// "bytes", ...]`). The full list: phase, kind, provider, model, bytes,
+/// tok, attempt, fallback, ttft, tps, total, error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Field {
+    Phase,
+    Kind,
+    Provider,
+    Model,
+    Bytes,
+    Tok,
+    Attempt,
+    Fallback,
+    Ttft,
+    Tps,
+    Total,
+    Error,
+}
+
+/// The line's dressing, field by field. The defaults are the shipped
+/// look; config.toml can order and dress the fields its own way:
+///
+/// ```toml
+/// [style]
+/// order = ["provider", "model", "bytes", "tok", "ttft", "tps", "total"]
+///
+/// [style.bytes]
+/// prefix = ""
+///
+/// [style.tok]
+/// prefix = " ~ "
+/// suffix = ""
+/// ```
+///
+/// `order` names the fields in the order the line joins them; a field
+/// left out of it never shows — the way to hide one.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Style {
+    pub order: Vec<Field>,
+    pub phase: Part,
+    pub kind: Part,
+    pub provider: Part,
+    pub model: Part,
+    pub bytes: Part,
+    pub tok: Part,
+    pub attempt: Part,
+    pub fallback: Part,
+    pub ttft: Part,
+    pub tps: Part,
+    pub total: Part,
+    pub error: Part,
+}
+
+impl Default for Style {
+    fn default() -> Style {
+        Style {
+            order: vec![
+                Field::Phase,
+                Field::Kind,
+                Field::Provider,
+                Field::Model,
+                Field::Bytes,
+                Field::Tok,
+                Field::Attempt,
+                Field::Fallback,
+                Field::Ttft,
+                Field::Tps,
+                Field::Total,
+                Field::Error,
+            ],
+            phase: Part::new("", ""),
+            kind: Part::new(" (", ")"),
+            provider: Part::new(": ", ""),
+            model: Part::new("/", ""),
+            bytes: Part::new(format!(" {ICON_BYTES} "), ""),
+            tok: Part::new(" ≈ ", ""),
+            attempt: Part::new(" · ", ""),
+            fallback: Part::new(" · ", ""),
+            ttft: Part::new(format!(" {ICON_TTFT} "), ""),
+            tps: Part::new(format!(" {ICON_TPS} "), ""),
+            total: Part::new(format!(" {ICON_TOTAL} "), ""),
+            error: Part::new(" · ", ""),
+        }
+    }
+}
 
 /// One route as the patched gateway tells it: its id, which session, the
 /// phase, the request's purpose, the last try's vendor/model, its error,
@@ -45,45 +174,52 @@ pub struct Route {
 }
 
 impl Route {
-    /// The line's text: `<phase>[(<kind>)][: <provider/model>] · N B
-    /// [≈ T tok][· attempt N · fallback][· ttft Xs][· R tok/s][· total Xs]
-    /// [· error: <text>]`. `error_max_chars` truncates the error text, 0
-    /// for none.
-    pub fn line(&self, error_max_chars: usize) -> String {
-        let who = if self.provider.is_empty() || self.model.is_empty() {
-            String::new()
-        } else {
-            format!("{}/{}", self.provider, self.model)
-        };
-        let mut text = self.phase.clone();
-        if !self.kind.is_empty() {
-            text.push_str(&format!(" ({})", self.kind));
-        }
-        if !who.is_empty() {
-            text.push_str(&format!(": {who}"));
-        }
-        text.push_str(&format!(" · {}", fmt_bytes(self.bytes)));
-        if self.est_tok > 0 {
-            text.push_str(&format!(" ≈ {} tok", self.est_tok));
-        }
-        if self.attempt > 1 {
-            text.push_str(&format!(" · attempt {}", self.attempt));
-        }
-        if self.fallback {
-            text.push_str(" · fallback");
-        }
-        if self.ttft_ms > 0 {
-            text.push_str(&format!(" · ttft {:.1}s", self.ttft_ms as f64 / 1000.0));
-        }
-        if let Some(rate) = self.tok_rate() {
-            text.push_str(&format!(" · {rate} tok/s"));
-        }
-        if self.ms > 0 {
-            text.push_str(&format!(" · total {}", fmt_secs(self.ms)));
-        }
-        if !self.error.is_empty() {
-            text.push_str(" · error: ");
-            text.push_str(&truncate(&self.error, error_max_chars));
+    /// The line's text, the fields in `style.order`, each dressed by its
+    /// `style` part. A field that isn't shown (an estimate still 0, no
+    /// retry, no error) shows neither its prefix nor its suffix.
+    /// `error_max_chars` truncates the error text, 0 for none.
+    pub fn line(&self, error_max_chars: usize, style: &Style) -> String {
+        let mut text = String::new();
+        for field in &style.order {
+            match field {
+                Field::Phase => text.push_str(&style.phase.wrap(&self.phase)),
+                Field::Kind if !self.kind.is_empty() => {
+                    text.push_str(&style.kind.wrap(&self.kind));
+                }
+                Field::Provider if !self.provider.is_empty() => {
+                    text.push_str(&style.provider.wrap(&self.provider));
+                }
+                Field::Model if !self.model.is_empty() => {
+                    text.push_str(&style.model.wrap(&self.model));
+                }
+                Field::Bytes => text.push_str(&style.bytes.wrap(&fmt_bytes(self.bytes))),
+                Field::Tok if self.est_tok > 0 => {
+                    text.push_str(&style.tok.wrap(&format!("{} tok", self.est_tok)));
+                }
+                Field::Attempt if self.attempt > 1 => {
+                    text.push_str(&style.attempt.wrap(&format!("attempt {}", self.attempt)));
+                }
+                Field::Fallback if self.fallback => {
+                    text.push_str(&style.fallback.wrap("fallback"));
+                }
+                Field::Ttft if self.ttft_ms > 0 => {
+                    let ttft = format!("{:.1}s", self.ttft_ms as f64 / 1000.0);
+                    text.push_str(&style.ttft.wrap(&ttft));
+                }
+                Field::Tps => {
+                    if let Some(rate) = self.tok_rate() {
+                        text.push_str(&style.tps.wrap(&format!("{rate} tok/s")));
+                    }
+                }
+                Field::Total if self.ms > 0 => {
+                    text.push_str(&style.total.wrap(&fmt_secs(self.ms)));
+                }
+                Field::Error if !self.error.is_empty() => {
+                    let error = format!("error: {}", truncate(&self.error, error_max_chars));
+                    text.push_str(&style.error.wrap(&error));
+                }
+                _ => {}
+            }
         }
         text
     }
@@ -165,22 +301,49 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_phase_renders_raw() {
-        assert_eq!(route("started").line(0), "started · 0 B");
-        assert_eq!(route("attempt").line(0), "attempt · 0 B");
-        assert_eq!(route("responding").line(0), "responding · 0 B");
-        assert_eq!(route("attempt_done").line(0), "attempt_done · 0 B");
-        assert_eq!(route("done").line(0), "done · 0 B");
-        assert_eq!(route("dropped").line(0), "dropped · 0 B");
+    /// The line under the shipped style.
+    fn line(r: &Route, max: usize) -> String {
+        r.line(max, &Style::default())
     }
 
     #[test]
-    fn who_is_named() {
+    fn the_icons_are_cclines_nerd_font_glyphs() {
+        assert_eq!(ICON_BYTES, '\u{f0cff}');
+        assert_eq!(ICON_TTFT, '\u{f251}');
+        assert_eq!(ICON_TPS, '\u{f04c5}');
+        assert_eq!(ICON_TOTAL, '\u{e384}');
+    }
+
+    #[test]
+    fn every_phase_renders_raw() {
+        for phase in [
+            "started",
+            "attempt",
+            "responding",
+            "attempt_done",
+            "done",
+            "dropped",
+        ] {
+            assert_eq!(line(&route(phase), 0), format!("{phase} {ICON_BYTES} 0 B"));
+        }
+    }
+
+    #[test]
+    fn provider_and_model_are_named() {
         let mut r = route("attempt");
         r.provider = "sensenova".into();
         r.model = "glm-5.3".into();
-        assert_eq!(r.line(0), "attempt: sensenova/glm-5.3 · 0 B");
+        assert_eq!(
+            line(&r, 0),
+            format!("attempt: sensenova/glm-5.3 {ICON_BYTES} 0 B")
+        );
+        // each stands alone: a missing one shows neither its own text nor
+        // its dressing
+        r.model.clear();
+        assert_eq!(line(&r, 0), format!("attempt: sensenova {ICON_BYTES} 0 B"));
+        r.provider.clear();
+        r.model = "glm-5.3".into();
+        assert_eq!(line(&r, 0), format!("attempt/glm-5.3 {ICON_BYTES} 0 B"));
     }
 
     #[test]
@@ -189,12 +352,18 @@ mod tests {
         r.provider = "p".into();
         r.model = "m".into();
         r.bytes = 123;
-        assert_eq!(r.line(0), "responding: p/m · 123 B");
+        assert_eq!(line(&r, 0), format!("responding: p/m {ICON_BYTES} 123 B"));
         r.est_tok = 50;
-        assert_eq!(r.line(0), "responding: p/m · 123 B ≈ 50 tok");
+        assert_eq!(
+            line(&r, 0),
+            format!("responding: p/m {ICON_BYTES} 123 B ≈ 50 tok")
+        );
         // the token count stays a raw number, never abbreviated
         r.est_tok = 2300;
-        assert_eq!(r.line(0), "responding: p/m · 123 B ≈ 2300 tok");
+        assert_eq!(
+            line(&r, 0),
+            format!("responding: p/m {ICON_BYTES} 123 B ≈ 2300 tok")
+        );
     }
 
     #[test]
@@ -207,8 +376,11 @@ mod tests {
         r.ttft_ms = 2685;
         r.ms = 6755;
         assert_eq!(
-            r.line(0),
-            "done: workbuddy/deepseek-v4.1-flash · 48.3 KB ≈ 658 tok · ttft 2.7s · 162 tok/s · total 6.8s"
+            line(&r, 0),
+            format!(
+                "done: workbuddy/deepseek-v4.1-flash {ICON_BYTES} 48.3 KB ≈ 658 tok \
+                 {ICON_TTFT} 2.7s {ICON_TPS} 162 tok/s {ICON_TOTAL} 6.8s"
+            )
         );
     }
 
@@ -222,19 +394,19 @@ mod tests {
         r.bytes = 1252;
         r.ms = 2490;
         assert_eq!(
-            r.line(0),
-            "done: workbuddy/deepseek-v4.1-flash · 1.2 KB · total 2.5s"
+            line(&r, 0),
+            format!("done: workbuddy/deepseek-v4.1-flash {ICON_BYTES} 1.2 KB {ICON_TOTAL} 2.5s")
         );
     }
 
     #[test]
-    fn the_kind_is_named_between_phase_and_who() {
+    fn the_kind_is_named_between_phase_and_provider() {
         let mut r = route("done");
         r.kind = "compact".into();
-        assert_eq!(r.line(0), "done (compact) · 0 B");
+        assert_eq!(line(&r, 0), format!("done (compact) {ICON_BYTES} 0 B"));
         r.provider = "p".into();
         r.model = "m".into();
-        assert_eq!(r.line(0), "done (compact): p/m · 0 B");
+        assert_eq!(line(&r, 0), format!("done (compact): p/m {ICON_BYTES} 0 B"));
     }
 
     #[test]
@@ -243,12 +415,15 @@ mod tests {
         r.est_tok = 500;
         r.ttft_ms = 800;
         // ms still 0: the request has not finished
-        assert_eq!(r.line(0), "responding · 0 B ≈ 500 tok · ttft 0.8s");
+        assert_eq!(
+            line(&r, 0),
+            format!("responding {ICON_BYTES} 0 B ≈ 500 tok {ICON_TTFT} 0.8s")
+        );
         // ms equals ttft: no time spent generating, no meaningful rate
         r.ms = 800;
         assert_eq!(
-            r.line(0),
-            "responding · 0 B ≈ 500 tok · ttft 0.8s · total 0.8s"
+            line(&r, 0),
+            format!("responding {ICON_BYTES} 0 B ≈ 500 tok {ICON_TTFT} 0.8s {ICON_TOTAL} 0.8s")
         );
     }
 
@@ -281,14 +456,14 @@ mod tests {
     fn attempt_and_fallback_only_on_retry() {
         let mut r = route("attempt");
         r.attempt = 1;
-        assert_eq!(r.line(0), "attempt · 0 B");
+        assert_eq!(line(&r, 0), format!("attempt {ICON_BYTES} 0 B"));
         r.phase = "attempt_done".into();
         r.attempt = 2;
         r.fallback = true;
         r.ttft_ms = 820;
         assert_eq!(
-            r.line(0),
-            "attempt_done · 0 B · attempt 2 · fallback · ttft 0.8s"
+            line(&r, 0),
+            format!("attempt_done {ICON_BYTES} 0 B · attempt 2 · fallback {ICON_TTFT} 0.8s")
         );
     }
 
@@ -296,13 +471,108 @@ mod tests {
     fn the_error_is_told_and_truncated() {
         let mut r = route("attempt_done");
         r.error = "quota used up".into();
-        assert_eq!(r.line(0), "attempt_done · 0 B · error: quota used up");
-        assert_eq!(r.line(8), "attempt_done · 0 B · error: quota us…");
+        let base = format!("attempt_done {ICON_BYTES} 0 B · error: ");
+        assert_eq!(line(&r, 0), format!("{base}quota used up"));
+        assert_eq!(line(&r, 8), format!("{base}quota us…"));
         // a text within the limit is kept whole
         r.error = "denied".into();
-        assert_eq!(r.line(8), "attempt_done · 0 B · error: denied");
+        assert_eq!(line(&r, 8), format!("{base}denied"));
         // multibyte text is cut by characters, not bytes
         r.error = "供应商拒绝了这个请求".into();
-        assert_eq!(r.line(3), "attempt_done · 0 B · error: 供应商…");
+        assert_eq!(line(&r, 3), format!("{base}供应商…"));
+    }
+
+    #[test]
+    fn the_style_dresses_every_shown_field() {
+        let mut r = route("done");
+        r.provider = "p".into();
+        r.model = "m".into();
+        r.kind = "compact".into();
+        r.bytes = 2048;
+        r.est_tok = 300;
+        r.attempt = 2;
+        r.fallback = true;
+        r.ttft_ms = 1500;
+        r.ms = 4000;
+        let style = Style {
+            order: Style::default().order,
+            phase: Part::new("<", ">"),
+            kind: Part::new("[", "]"),
+            provider: Part::new(" ", "!"),
+            model: Part::new("|", ""),
+            bytes: Part::new("b=", ""),
+            tok: Part::new(" t=", ""),
+            attempt: Part::new(" a=", ""),
+            fallback: Part::new(" ", ""),
+            ttft: Part::new(" f=", ""),
+            tps: Part::new(" r=", ""),
+            total: Part::new(" e=", ""),
+            error: Part::new(" !", ""),
+        };
+        assert_eq!(
+            r.line(0, &style),
+            "<done>[compact] p!|mb=2 KB t=300 tok a=attempt 2 fallback f=1.5s r=120 tok/s e=4.0s"
+        );
+    }
+
+    #[test]
+    fn the_order_is_the_styles() {
+        let mut r = route("done");
+        r.provider = "p".into();
+        r.model = "m".into();
+        r.bytes = 2048;
+        r.est_tok = 300;
+        r.ttft_ms = 1500;
+        r.ms = 4000;
+        let mut style = Style {
+            order: vec![
+                Field::Total,
+                Field::Tps,
+                Field::Ttft,
+                Field::Tok,
+                Field::Bytes,
+                Field::Provider,
+                Field::Model,
+                Field::Phase,
+            ],
+            ..Style::default()
+        };
+        assert_eq!(
+            r.line(0, &style),
+            format!(
+                " {ICON_TOTAL} 4.0s {ICON_TPS} 120 tok/s {ICON_TTFT} 1.5s ≈ 300 tok {ICON_BYTES} 2 KB: p/mdone"
+            )
+        );
+        // a field left out of the order never shows
+        style.order = vec![Field::Phase, Field::Bytes];
+        assert_eq!(r.line(0, &style), format!("done {ICON_BYTES} 2 KB"));
+    }
+
+    #[test]
+    fn an_absent_field_shows_no_dressing() {
+        let mut r = route("responding");
+        r.bytes = 100;
+        let mut style = Style::default();
+        for (part, mark) in [
+            (&mut style.kind, "K["),
+            (&mut style.provider, "P["),
+            (&mut style.model, "M["),
+            (&mut style.tok, "TOK["),
+            (&mut style.attempt, "ATT["),
+            (&mut style.fallback, "FB["),
+            (&mut style.ttft, "TTFT["),
+            (&mut style.tps, "TPS["),
+            (&mut style.total, "TOT["),
+            (&mut style.error, "ERR["),
+        ] {
+            *part = Part::new(mark, "]");
+        }
+        let text = r.line(0, &style);
+        for mark in [
+            "K[", "P[", "M[", "TOK[", "ATT[", "FB[", "TTFT[", "TPS[", "TOT[", "ERR[",
+        ] {
+            assert!(!text.contains(mark), "{mark} leaked into {text:?}");
+        }
+        assert!(text.ends_with(" 100 B"), "{text:?}");
     }
 }
