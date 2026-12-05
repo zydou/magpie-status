@@ -23,6 +23,11 @@
 //! before and after its value, spaces, separators and icons alike — are
 //! the user's: `[style] order = [...]` and `[style.<field>] prefix /
 //! suffix` in config.toml, a missing key keeping the shipped default.
+//!
+//! The fields, bare, are another shape: `magpie-status fields
+//! phase,provider,model` reads just those — undressed, joined by single
+//! spaces — for a status line (ccline) that lays each field out as its
+//! own item, colored and worded its own way.
 
 use serde::{Deserialize, Deserializer};
 
@@ -63,7 +68,10 @@ impl Default for Part {
 
 /// A field of the line, by its config name (`order = ["provider", "model",
 /// "bytes", ...]`). The full list: phase, kind, provider, model, bytes,
-/// tok, attempt, fallback, ttft, tps, total, error.
+/// tok, attempt, fallback, ttft, tps, total, error, placeholder. The last
+/// is not a route's field but the session's greeting — the usage template
+/// a session with no request yet reads — and in a `fields` selection it
+/// stands for that greeting alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Field {
@@ -79,6 +87,7 @@ pub enum Field {
     Tps,
     Total,
     Error,
+    Placeholder,
 }
 
 /// The line's dressing, field by field. The defaults are the shipped
@@ -113,6 +122,11 @@ pub struct Style {
     pub tps: Part,
     pub total: Part,
     pub error: Part,
+    /// The placeholder's template, as `[style.placeholder] template` —
+    /// None until a config names one, then the placeholder is this style's
+    /// greeting and no other. `[subagent]` leaves it None: a subagent
+    /// line has no placeholder.
+    pub placeholder: Option<String>,
 }
 
 impl Style {
@@ -162,6 +176,7 @@ impl Default for Style {
             tps: Part::new(format!(" {ICON_TPS} "), " tok/s"),
             total: Part::new(format!(" {ICON_TOTAL} "), ""),
             error: Part::new(" · error: ", ""),
+            placeholder: None,
         }
     }
 }
@@ -196,6 +211,17 @@ impl<'de> Deserialize<'de> for Style {
             tps: Option<RawPart>,
             total: Option<RawPart>,
             error: Option<RawPart>,
+            /// The greeting's own key, not a dressing: `[style.placeholder]
+            /// template = "…"`. No prefix/suffix here — the placeholder is
+            /// whole text, not a wrapped value.
+            placeholder: Option<PlaceholderTemplate>,
+        }
+
+        /// `[style.placeholder]`: the template alone.
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct PlaceholderTemplate {
+            template: Option<String>,
         }
 
         fn merge(base: Part, raw: Option<RawPart>) -> Part {
@@ -224,6 +250,7 @@ impl<'de> Deserialize<'de> for Style {
             tps: merge(base.tps, raw.tps),
             total: merge(base.total, raw.total),
             error: merge(base.error, raw.error),
+            placeholder: raw.placeholder.and_then(|p| p.template),
         })
     }
 }
@@ -272,47 +299,47 @@ impl Route {
     pub fn line(&self, error_max_chars: usize, style: &Style) -> String {
         let mut text = String::new();
         for field in &style.order {
-            match field {
-                Field::Phase => text.push_str(&style.phase.wrap(&self.phase)),
-                Field::Kind if !self.kind.is_empty() => {
-                    text.push_str(&style.kind.wrap(&self.kind));
+            if let Some(value) = self.value(*field, error_max_chars) {
+                match field {
+                    Field::Phase => text.push_str(&style.phase.wrap(&value)),
+                    Field::Kind => text.push_str(&style.kind.wrap(&value)),
+                    Field::Provider => text.push_str(&style.provider.wrap(&value)),
+                    Field::Model => text.push_str(&style.model.wrap(&value)),
+                    Field::Bytes => text.push_str(&style.bytes.wrap(&value)),
+                    Field::Tok => text.push_str(&style.tok.wrap(&value)),
+                    Field::Attempt => text.push_str(&style.attempt.wrap(&value)),
+                    Field::Fallback => text.push_str(&style.fallback.wrap(&value)),
+                    Field::Ttft => text.push_str(&style.ttft.wrap(&value)),
+                    Field::Tps => text.push_str(&style.tps.wrap(&value)),
+                    Field::Total => text.push_str(&style.total.wrap(&value)),
+                    Field::Error => text.push_str(&style.error.wrap(&value)),
+                    Field::Placeholder => {}
                 }
-                Field::Provider if !self.provider.is_empty() => {
-                    text.push_str(&style.provider.wrap(&self.provider));
-                }
-                Field::Model if !self.model.is_empty() => {
-                    text.push_str(&style.model.wrap(&self.model));
-                }
-                Field::Bytes => text.push_str(&style.bytes.wrap(&fmt_bytes(self.bytes))),
-                Field::Tok if self.est_tok > 0 => {
-                    text.push_str(&style.tok.wrap(&self.est_tok.to_string()));
-                }
-                Field::Attempt if self.attempt > 1 => {
-                    text.push_str(&style.attempt.wrap(&self.attempt.to_string()));
-                }
-                Field::Fallback if self.fallback => {
-                    text.push_str(&style.fallback.wrap("fallback"));
-                }
-                Field::Ttft if self.ttft_ms > 0 => {
-                    let ttft = format!("{:.1}s", self.ttft_ms as f64 / 1000.0);
-                    text.push_str(&style.ttft.wrap(&ttft));
-                }
-                Field::Tps => {
-                    if let Some(rate) = self.tok_rate() {
-                        text.push_str(&style.tps.wrap(&rate.to_string()));
-                    }
-                }
-                Field::Total if self.ms > 0 => {
-                    text.push_str(&style.total.wrap(&fmt_secs(self.ms)));
-                }
-                Field::Error if !self.error.is_empty() => {
-                    let error = truncate(&self.error, error_max_chars);
-                    text.push_str(&style.error.wrap(&error));
-                }
-                _ => {}
             }
         }
         text
+    }
+
+    /// One field's bare value, None when this route doesn't show the field
+    /// (an estimate still 0, no retry, no error). The value carries no
+    /// dressing — no prefix, no suffix, no unit — so a `fields` selection
+    /// reads it as its own status item, worded and colored there.
+    pub fn value(&self, field: Field, error_max_chars: usize) -> Option<String> {
+        Some(match field {
+            Field::Phase => self.phase.clone(),
+            Field::Kind if !self.kind.is_empty() => self.kind.clone(),
+            Field::Provider if !self.provider.is_empty() => self.provider.clone(),
+            Field::Model if !self.model.is_empty() => self.model.clone(),
+            Field::Bytes => fmt_bytes(self.bytes),
+            Field::Tok if self.est_tok > 0 => self.est_tok.to_string(),
+            Field::Attempt if self.attempt > 1 => self.attempt.to_string(),
+            Field::Fallback if self.fallback => "fallback".into(),
+            Field::Ttft if self.ttft_ms > 0 => format!("{:.1}s", self.ttft_ms as f64 / 1000.0),
+            Field::Tps => self.tok_rate()?.to_string(),
+            Field::Total if self.ms > 0 => fmt_secs(self.ms),
+            Field::Error if !self.error.is_empty() => truncate(&self.error, error_max_chars),
+            _ => return None,
+        })
     }
 
     /// The generation rate in tokens per second: the estimate over the
@@ -737,6 +764,7 @@ mod tests {
             tps: Part::new(" r=", "R"),
             total: Part::new(" e=", ""),
             error: Part::new(" !", ""),
+            placeholder: None,
         };
         assert_eq!(
             r.line(0, &style),

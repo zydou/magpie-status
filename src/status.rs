@@ -20,7 +20,9 @@ use crate::sse;
 use serde::Deserialize;
 use std::time::Duration;
 
-/// The shipped `placeholder`: what a session reads before its first request.
+/// The shipped `placeholder` template: what a session reads before its
+/// first request, unless a config names its own under
+/// `[style.placeholder] template`.
 pub const DEFAULT_PLACEHOLDER: &str = "magpie · {1d} / {7d} / {30d} / {60d} / {90d}";
 
 /// The one read, and the window it covers: 90 days back from now, which

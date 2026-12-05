@@ -14,15 +14,23 @@ pub struct Config {
     pub key: String,
     /// Characters of a try's error text the line keeps, 0 for all of it.
     pub error_max_chars: usize,
-    /// Each line field's prefix and suffix.
+    /// Each line field's prefix and suffix, and the placeholder's
+    /// template under `[style.placeholder]`.
     pub style: Style,
     /// The same for a subagent's line, which may show fewer fields than
-    /// the session's.
+    /// the session's (and has no placeholder).
     pub subagent: Style,
-    /// The template a session with no request yet reads: its text with
-    /// `{1d}`, `{7d}`, `{30d}`, `{60d}` and `{90d}` filled from the
-    /// gateway's usage; empty shows nothing at all.
-    pub placeholder: String,
+}
+
+impl Config {
+    /// The placeholder's template: the one a session reads before its
+    /// first request — `[style.placeholder] template`, or the shipped one.
+    pub fn placeholder(&self) -> &str {
+        self.style
+            .placeholder
+            .as_deref()
+            .unwrap_or(DEFAULT_PLACEHOLDER)
+    }
 }
 
 /// config.toml as written: everything optional but the address and key.
@@ -34,7 +42,6 @@ struct Raw {
     error_max_chars: i64,
     style: Style,
     subagent: Option<Style>,
-    placeholder: Option<String>,
 }
 
 impl Config {
@@ -60,7 +67,6 @@ impl Config {
             error_max_chars: v.error_max_chars.max(0) as usize,
             style: v.style,
             subagent: v.subagent.unwrap_or_else(Style::subagent),
-            placeholder: v.placeholder.unwrap_or_else(|| DEFAULT_PLACEHOLDER.into()),
         })
     }
 }
@@ -216,6 +222,31 @@ mod tests {
         let c = Config::load(&dir).unwrap();
         assert_eq!(c.subagent.order, vec![Field::Bytes, Field::Tps]);
         assert_eq!(c.style.order, Style::default().order);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_placeholder_is_a_style_template() {
+        let dir =
+            std::env::temp_dir().join(format!("magpie-status-placeholder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // nothing given: the shipped template
+        std::fs::write(
+            dir.join("config.toml"),
+            "base_url = \"https://gw.example/magpie\"\nkey = \"k\"\n",
+        )
+        .unwrap();
+        let c = Config::load(&dir).unwrap();
+        assert_eq!(c.placeholder(), DEFAULT_PLACEHOLDER);
+        assert_eq!(c.subagent.placeholder, None);
+        // [style.placeholder] template: the one the session reads
+        std::fs::write(
+            dir.join("config.toml"),
+            "base_url = \"https://gw.example/magpie\"\nkey = \"k\"\n\n[style.placeholder]\ntemplate = \"{30d} only\"\n",
+        )
+        .unwrap();
+        let c = Config::load(&dir).unwrap();
+        assert_eq!(c.placeholder(), "{30d} only");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

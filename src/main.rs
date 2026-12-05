@@ -33,7 +33,21 @@ fn main() -> ExitCode {
     let cmd = std::env::args().nth(1).unwrap_or_default();
 
     match cmd.as_str() {
-        "" => status_line(),
+        "" => status_line(None),
+        // fields phase,provider,model — the bare command narrowed to
+        // those fields, each a bare value, single-space joined, for a
+        // status line that lays each field out as its own item
+        "fields" => match std::env::args().nth(2) {
+            Some(fields) if !fields.trim().is_empty() => status_line(Some(&fields)),
+            _ => {
+                eprintln!(
+                    "usage: magpie-status fields <field,field,…>\n\n\
+                           fields: phase, kind, provider, model, bytes, tok, attempt, fallback,\n\
+                           ttft, tps, total, error, placeholder"
+                );
+                ExitCode::FAILURE
+            }
+        },
         "daemon" => feed::run_daemon(),
         "stop" => {
             if ipc::stop() {
@@ -70,6 +84,8 @@ fn main() -> ExitCode {
                 "magpie-status — the magpie gateway's routing on the status line\n\n\
                  usage: magpie-status [command]\n\n\
                  (none)    the status line's read: the session's line, from the daemon\n\
+                 fields    the same read, narrowed to the fields named: bare values,\n\
+                           single-space joined (fields phase,provider,model)\n\
                  daemon    run the SSE feed in the foreground\n\
                  ensure    start the daemon if it isn't running (no-op when it is)\n\
                  stop      stop the running daemon\n\
@@ -89,8 +105,13 @@ fn daemon_ensure() -> ExitCode {
 }
 
 /// The bare command: ask the daemon for the line this status line is —
-/// the session's own, or the subagent's whose task ccline named.
-fn status_line() -> ExitCode {
+/// the session's own, or the subagent's whose task ccline named. `fields`
+/// (Some) narrows the answer to those fields' bare values, single-space
+/// joined, undressed — for a status line (ccline) that gives each field
+/// its own item, colored and worded its own way. A field that isn't
+/// showing is dropped from the join, so an item goes empty rather than
+/// wrong.
+fn status_line(fields: Option<&str>) -> ExitCode {
     let input = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
     let (session, agent) = match config::request_of(&input) {
         Some(r) => r,
@@ -98,10 +119,11 @@ fn status_line() -> ExitCode {
     };
     // the socket query is the whole cost; a dead daemon is restarted
     // after, so the status line is never held up by the bring-up
-    let text = if agent.is_empty() {
-        ipc::line(&session)
-    } else {
-        ipc::agent_line(&session, &agent)
+    let text = match (fields, agent.is_empty()) {
+        (Some(f), true) => ipc::fields_line(&session, f),
+        (Some(f), false) => ipc::agent_fields_line(&session, &agent, f),
+        (None, true) => ipc::line(&session),
+        (None, false) => ipc::agent_line(&session, &agent),
     };
     if let Some(text) = text {
         println!("{text}");

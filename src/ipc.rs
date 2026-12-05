@@ -8,7 +8,7 @@
 //! second bind gets EADDRINUSE) and connecting is the liveness probe.
 
 use crate::config::Config;
-use crate::render::Route;
+use crate::render::{Field, Route};
 use crate::status::{self, Status};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -128,12 +128,16 @@ pub fn serve() -> std::io::Result<Endpoint> {
     }
 }
 
-/// Answer one request per connection: `S <session>` → the session's own
-/// line, `A <session> <agent>` → one subagent's line (empty when none),
-/// `P` → the pid, `L` → the log ring, `Q` → the pid, then exit. Only this
-/// user's processes are answered. Each connection
-/// has its own thread: a session's first ask may wait on the gateway's
-/// state, and the status line's next call must not queue behind it.
+/// Answer one request per connection: `S <session> [F <fields>]` → the
+/// session's own line, `A <session> <agent> [F <fields>]` → one subagent's
+/// line (empty when none), `P` → the pid, `L` → the log ring, `Q` → the
+/// pid, then exit. An `F` clause names the fields to show,
+/// comma-separated, as their bare values joined by single spaces — the
+/// shape a status line that lays each field out as its own item asks
+/// for; without it the line is the whole dressed one. Only this user's
+/// processes are answered. Each connection has its own thread: a
+/// session's first ask may wait on the gateway's state, and the status
+/// line's next call must not queue behind it.
 pub fn spawn_server(endpoint: Endpoint, state: Arc<Mutex<State>>) {
     let Endpoint {
         listener,
@@ -166,8 +170,22 @@ fn answer(conn: UnixStream, state: &Arc<Mutex<State>>) {
     let mut quit = false;
     let mut cmd = line.trim_end().splitn(3, ' ');
     match (cmd.next(), cmd.next(), cmd.next()) {
-        (Some("S"), Some(session), _) => reply = line_for(state, session, ""),
-        (Some("A"), Some(session), Some(agent)) => reply = line_for(state, session, agent),
+        (Some("S"), Some(session), rest) => {
+            // the rest is one clause: `F <fields>`, or nothing
+            let fields = rest
+                .unwrap_or_default()
+                .strip_prefix("F ")
+                .filter(|f| !f.is_empty());
+            reply = line_for(state, session, "", fields);
+        }
+        (Some("A"), Some(session), Some(rest)) => {
+            // the rest is the agent's id, then an optional `F <fields>`
+            let (agent, fields) = rest
+                .split_once(" F ")
+                .map(|(a, f)| (a, Some(f)))
+                .unwrap_or((rest, None));
+            reply = line_for(state, session, agent, fields);
+        }
         (Some("P"), _, _) => reply = std::process::id().to_string(),
         (Some("Q"), _, _) => {
             reply = std::process::id().to_string();
@@ -205,35 +223,67 @@ const FIRST_WAIT: Duration = Duration::from_secs(4);
 /// placeholder of its own: with no request of its own yet it is empty,
 /// and its fields are dressed by the `[subagent]` style. A placeholder
 /// that names no variable is its own text and reads nothing.
-fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str) -> String {
-    let (cfg, wait) = {
-        let mut st = state.lock().unwrap();
+///
+/// `fields` (Some) narrows the answer to those fields' bare values,
+/// single-space joined: the shape a status line that gives each field
+/// its own item asks for. `placeholder` in the list is the session's
+/// greeting — the usage template — so a selection that names it is
+/// answered with the greeting while the session has no line, and
+/// without it while it has one.
+fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Option<&str>) -> String {
+    let selection = fields.map(parse_fields);
+    let placeholder = {
+        let st = state.lock().unwrap();
         if let Some(route) = st
             .sessions
             .get(session)
             .and_then(|m| m.get(agent))
             .and_then(|s| s.route.as_ref())
         {
-            let style = if agent.is_empty() {
-                &st.cfg.style
-            } else {
-                &st.cfg.subagent
+            return match selection {
+                // the greeting in a selection is only what a session with
+                // no line yet reads; a route's line answers with the
+                // route's fields alone
+                Some(list) => list
+                    .iter()
+                    .filter(|f| !matches!(f, Field::Placeholder))
+                    .filter_map(|f| route.value(*f, st.cfg.error_max_chars))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                None => {
+                    let style = if agent.is_empty() {
+                        &st.cfg.style
+                    } else {
+                        &st.cfg.subagent
+                    };
+                    route.line(st.cfg.error_max_chars, style)
+                }
             };
-            return route.line(st.cfg.error_max_chars, style);
         }
         if !agent.is_empty() {
             return String::new();
         }
-        if !status::wants(&st.cfg.placeholder) {
-            return st.cfg.placeholder.clone();
+        // no line yet: a selection is answered with its greeting alone,
+        // so one that names no placeholder is empty here
+        if let Some(list) = &selection
+            && !list.contains(&Field::Placeholder)
+        {
+            return String::new();
         }
-        // this session's one read, unless one is already out: a session
-        // that asked while another's read was out is not marked read, so
-        // its next ask (a second later) takes the landed state. Only the
-        // daemon's first ask waits; after that a read is refreshed in the
-        // background and the line shows what the daemon holds.
+        st.cfg.placeholder().to_string()
+    };
+    if !status::wants(&placeholder) {
+        return placeholder;
+    }
+    // this session's one read, unless one is already out: a session
+    // that asked while another's read was out is not marked read, so
+    // its next ask (a second later) takes the landed state. Only the
+    // daemon's first ask waits; after that a read is refreshed in the
+    // background and the line shows what the daemon holds.
+    let mut wait = None;
+    {
+        let mut st = state.lock().unwrap();
         let first = st.status.is_none();
-        let mut wait = None;
         if !st.reading && st.read.insert(session.to_string()) {
             let (tx, rx) = std::sync::mpsc::channel();
             st.reading = true;
@@ -251,13 +301,35 @@ fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str) -> String {
                 wait = Some(rx);
             }
         }
-        (Arc::clone(&st.cfg), wait)
-    };
+    }
     if let Some(rx) = wait {
         let _ = rx.recv_timeout(FIRST_WAIT);
     }
     let st = state.lock().unwrap();
-    status::render(&cfg.placeholder, st.status.as_ref())
+    status::render(&placeholder, st.status.as_ref())
+}
+
+/// The fields an `F` clause names, in its order; a name that isn't a
+/// field is dropped. An empty clause reads as none.
+fn parse_fields(list: &str) -> Vec<Field> {
+    list.split(',')
+        .filter_map(|name| match name.trim() {
+            "phase" => Some(Field::Phase),
+            "kind" => Some(Field::Kind),
+            "provider" => Some(Field::Provider),
+            "model" => Some(Field::Model),
+            "bytes" => Some(Field::Bytes),
+            "tok" => Some(Field::Tok),
+            "attempt" => Some(Field::Attempt),
+            "fallback" => Some(Field::Fallback),
+            "ttft" => Some(Field::Ttft),
+            "tps" => Some(Field::Tps),
+            "total" => Some(Field::Total),
+            "error" => Some(Field::Error),
+            "placeholder" => Some(Field::Placeholder),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Remove the socket file on the way out (macOS only; a no-op on Linux,
@@ -305,10 +377,25 @@ pub fn line(session: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// The bare command's read narrowed to fields: their bare values,
+/// single-space joined. None when the daemon is gone or nothing of the
+/// selection is to say (no line yet, a field that isn't showing).
+pub fn fields_line(session: &str, fields: &str) -> Option<String> {
+    let text = request(&format!("S {session} F {fields}"))?;
+    (!text.is_empty()).then_some(text)
+}
+
 /// One subagent's line of a session. None when the daemon is gone or the
 /// subagent has had no request of its own yet.
 pub fn agent_line(session: &str, agent: &str) -> Option<String> {
     let text = request(&format!("A {session} {agent}"))?;
+    (!text.is_empty()).then_some(text)
+}
+
+/// One subagent's line narrowed to fields: their bare values,
+/// single-space joined. None as `agent_line`.
+pub fn agent_fields_line(session: &str, agent: &str, fields: &str) -> Option<String> {
+    let text = request(&format!("A {session} {agent} F {fields}"))?;
     (!text.is_empty()).then_some(text)
 }
 
@@ -466,9 +553,11 @@ mod tests {
                 base_url: "https://gw.example/magpie".into(),
                 key: "k".into(),
                 error_max_chars: 0,
-                style: Style::default(),
+                style: Style {
+                    placeholder: Some("idle".into()),
+                    ..Style::default()
+                },
                 subagent: Style::subagent(),
-                placeholder: "idle".into(),
             }),
             status: None,
             read: HashSet::new(),
@@ -492,6 +581,33 @@ mod tests {
         // template names no variable, so it is its own text whatever the
         // read answered (it goes to gw.example and fails here).
         assert_eq!(line("nope").as_deref(), Some("idle"));
+        // a selection reads bare values, single-space joined, no dressing
+        // — the shape a status line that gives each field its own item
+        // asks for. A field that isn't showing drops from the join.
+        assert_eq!(
+            fields_line("s1", "phase,provider,model,bytes,tok").as_deref(),
+            Some("responding p m 123 B 50")
+        );
+        // attempt (1) and total (no ms) aren't showing: dropped, not
+        // zeroed
+        assert_eq!(fields_line("s1", "attempt,total").as_deref(), None);
+        // the placeholder in a selection is the greeting: with a line, it
+        // reads as nothing extra (the route's fields answer); without
+        // one, it is the whole answer
+        assert_eq!(
+            fields_line("s1", "placeholder,phase").as_deref(),
+            Some("responding")
+        );
+        assert_eq!(fields_line("nope", "placeholder").as_deref(), Some("idle"));
+        // a selection that names no placeholder answers nothing for a
+        // session with no line
+        assert_eq!(fields_line("nope", "phase").as_deref(), None);
+        // a subagent's selection is its own line's fields
+        assert_eq!(
+            agent_fields_line("s1", "a1", "phase,bytes").as_deref(),
+            Some("done 456 B")
+        );
+        assert_eq!(agent_fields_line("s1", "a2", "phase"), None);
         assert!(pid().is_some());
         assert!(logs().is_some());
         // stop() is not exercised here: it ends the process, and in a test

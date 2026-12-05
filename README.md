@@ -35,7 +35,7 @@ dropped: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s �
 - the request's purpose is named in parentheses when the gateway knows one (`compact`, `agent_summary+inferred`, …);
 - `error` is the last try's error text, truncated at `error_max_chars` characters (0 keeps all of it);
 - a finished request keeps its line (`done`/`dropped`) until the session's next request replaces it;
-- a session with no request yet — or whose line the daemon lost when it restarted — reads `placeholder`, a template filled from the gateway **once per new session** (never polled). Its variables are `{1d}`, `{7d}`, `{30d}`, `{60d}` and `{90d}` — the tokens and cost over that many calendar days, from **one** `GET /v1/magpie/usage?period=last:2160h` (90 days back, bucketed by day; `last:` takes hours, and a longer window would bucket by week). Tokens are `input + output + cache_read`, in millions to one decimal or billions to two past a thousand millions; cost to one decimal. Trailing zeros are dropped, so `$236.0` reads `$236` and `36.0M` reads `36M`. The shipped value is `magpie · {1d} / {7d} / {30d} / {60d} / {90d}`, which reads `magpie · 1d 124.9M Tokens $1.6 / 7d 1.12B Tokens $112.9 / …`. A log shorter than the window sums the days it has. A segment between ` · ` whose variable the gateway didn't answer is dropped whole, so an unreachable gateway leaves only the template's literal words; `placeholder = ""` shows nothing, and a template with no variable (`idle`) is shown as written and costs no read;
+- a session with no request yet — or whose line the daemon lost when it restarted — reads `placeholder`, a template filled from the gateway **once per new session** (never polled), configured as `[style.placeholder] template`. Its variables are `{1d}`, `{7d}`, `{30d}`, `{60d}` and `{90d}` — the tokens and cost over that many calendar days, from **one** `GET /v1/magpie/usage?period=last:2160h` (90 days back, bucketed by day; `last:` takes hours, and a longer window would bucket by week). Tokens are `input + output + cache_read`, in millions to one decimal or billions to two past a thousand millions; cost to one decimal. Trailing zeros are dropped, so `$236.0` reads `$236` and `36.0M` reads `36M`. The shipped value is `magpie · {1d} / {7d} / {30d} / {60d} / {90d}`, which reads `magpie · 1d 124.9M Tokens $1.6 / 7d 1.12B Tokens $112.9 / …`. A log shorter than the window sums the days it has. A segment between ` · ` whose variable the gateway didn't answer is dropped whole, so an unreachable gateway leaves only the template's literal words; `template = ""` shows nothing, and a template with no variable (`idle`) is shown as written and costs no read;
 - only a request that showed a reply or failed is followed at all: a quiet non-streamed success — Claude Code's title-helper calls — never touches the line, so the last real reply's totals stay up. The same rule means a real request's `started`/`attempt` phases appear only once its first content does (the feed cannot tell the two apart before that).
 
 The tool targets this deployment's patched gateway
@@ -97,6 +97,21 @@ prefix = " · "
 ```
 
 The style is read with the rest of the config, so a change lands on the daemon's next (re)connect — `magpie-status restart` applies it at once. The render path itself never reads config.toml.
+
+## Fields as their own items
+
+`magpie-status fields <field,field,…>` reads the same line narrowed to those fields: their **bare values**, single-space joined, no dressing — for a status line (ccline) that lays each field out as its own item, colored and worded its own way. The whole dressed line comes from the bare command (no argument) as before; the same stdin, the same daemon, one socket read either way.
+
+```sh
+magpie-status fields phase,provider,model   # responding sensenova glm-4.7
+magpie-status fields placeholder            # magpie · 1d 188M Tokens $2.4 / 7d …
+```
+
+- a field that isn't showing (an estimate still 0, no retry, no error) is dropped from the join, not zeroed — an item goes empty rather than wrong;
+- `placeholder` in the list is the session's greeting: with no request yet it is the whole answer (the same template the bare command would head the line with), and once the session has a line it reads as nothing;
+- an unknown name is dropped; every field the line has is available — `phase, kind, provider, model, bytes, tok, attempt, fallback, ttft, tps, total, error, placeholder`.
+
+A ccline config gives each item its own color by pointing several `cmd` metrics at the one command, each with its own `fields` argument (their cache entries are keyed by the whole command, so they never share); `icon` and the item's wording replace the prefix/suffix the dressed line would carry. Give each `cache_s = 0` to keep the reading live.
 
 ## Subagent lines
 
