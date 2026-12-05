@@ -16,6 +16,9 @@ pub struct Config {
     pub error_max_chars: usize,
     /// Each line field's prefix and suffix.
     pub style: Style,
+    /// The same for a subagent's line, which may show fewer fields than
+    /// the session's.
+    pub subagent: Style,
     /// The template a session with no request yet reads: its text with
     /// `{1d}`, `{7d}`, `{30d}`, `{60d}` and `{90d}` filled from the
     /// gateway's usage; empty shows nothing at all.
@@ -30,6 +33,7 @@ struct Raw {
     key: String,
     error_max_chars: i64,
     style: Style,
+    subagent: Option<Style>,
     placeholder: Option<String>,
 }
 
@@ -55,6 +59,7 @@ impl Config {
             key: v.key,
             error_max_chars: v.error_max_chars.max(0) as usize,
             style: v.style,
+            subagent: v.subagent.unwrap_or_else(Style::subagent),
             placeholder: v.placeholder.unwrap_or_else(|| DEFAULT_PLACEHOLDER.into()),
         })
     }
@@ -92,51 +97,30 @@ pub fn uid() -> u32 {
     unsafe { getuid() }
 }
 
-/// The session id out of Claude Code's status JSON on stdin. The JSON is
-/// read as text, the same forgiving regex-free scan the bash script did:
-/// any whitespace between the key, the colon and the quotes is fine.
-pub fn session_of(input: &str) -> Option<String> {
-    let key = b"\"session_id\"";
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    while i + key.len() < bytes.len() {
-        if &bytes[i..i + key.len()] == key {
-            let mut j = i + key.len();
-            // ws, colon, ws, quote
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j >= bytes.len() || bytes[j] != b':' {
-                i += 1;
-                continue;
-            }
-            j += 1;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j >= bytes.len() || bytes[j] != b'"' {
-                i += 1;
-                continue;
-            }
-            let start = j + 1;
-            let mut end = start;
-            while end < bytes.len() && bytes[end] != b'"' && bytes[end] != b'\n' {
-                end += 1;
-            }
-            if end < bytes.len() && bytes[end] == b'"' {
-                // the gateway truncates a session id at 128; match it
-                let mut s = &input[start..end];
-                if s.len() > 128 {
-                    s = &s[..128];
-                }
-                if !s.is_empty() {
-                    return Some(s.to_string());
-                }
-            }
-        }
-        i += 1;
-    }
-    None
+/// The session, and the subagent line's task id when there is one, out of
+/// Claude Code's JSON on stdin. The main status line's payload names only
+/// the session. A `subagentStatusLine` payload carries `tasks`; ccline
+/// hands each line's command its own task alone, so exactly one entry
+/// names the subagent whose line is being drawn. A payload listing
+/// several tasks names no line (it is not this command's shape), and
+/// reads as the session's own.
+pub fn request_of(input: &str) -> Option<(String, String)> {
+    let value: serde_json::Value = serde_json::from_str(input).ok()?;
+    let session = value
+        .get("session_id")?
+        .as_str()
+        .filter(|s| !s.is_empty())?;
+    // the gateway truncates a session id at 128; match it
+    let session = session.chars().take(128).collect::<String>();
+    let agent = match value.get("tasks").and_then(|t| t.as_array()) {
+        Some(tasks) if tasks.len() == 1 => tasks[0]
+            .get("id")
+            .and_then(|id| id.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        _ => String::new(),
+    };
+    Some((session, agent))
 }
 
 #[cfg(test)]
@@ -177,23 +161,61 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_session() {
+    fn finds_the_session_and_its_subagent() {
+        // the main status line: a session, no task
         assert_eq!(
-            session_of(r#"{"session_id":"abc-123","cwd":"/x"}"#),
-            Some("abc-123".into())
+            request_of(r#"{"session_id":"abc-123","cwd":"/x"}"#),
+            Some(("abc-123".into(), String::new()))
         );
-        // whitespace-tolerant, as the serialization style may change
+        // a subagent line: ccline passes that line's task alone
         assert_eq!(
-            session_of(r#"{ "session_id" : "def-456" }"#),
-            Some("def-456".into())
+            request_of(r#"{"session_id":"abc-123","tasks":[{"id":"a45f","type":"local_agent"}]}"#),
+            Some(("abc-123".into(), "a45f".into()))
         );
-        // absent
-        assert_eq!(session_of(r#"{"cwd":"/x"}"#), None);
+        // several tasks name no line: the session's own is drawn
+        assert_eq!(
+            request_of(r#"{"session_id":"abc-123","tasks":[{"id":"a1"},{"id":"a2"}]}"#),
+            Some(("abc-123".into(), String::new()))
+        );
+        // a task with no id names none either
+        assert_eq!(
+            request_of(r#"{"session_id":"abc-123","tasks":[{"type":"local_bash"}]}"#),
+            Some(("abc-123".into(), String::new()))
+        );
+        // absent session, or not JSON at all: nothing to ask for
+        assert_eq!(request_of(r#"{"cwd":"/x"}"#), None);
+        assert_eq!(request_of("not json"), None);
         // a 200-char id is cut at 128, as the gateway's sessionOf does
         let long = "x".repeat(200);
         assert_eq!(
-            session_of(&format!(r#"{{"session_id":"{long}"}}"#)),
-            Some("x".repeat(128))
+            request_of(&format!(r#"{{"session_id":"{long}"}}"#)),
+            Some(("x".repeat(128), String::new()))
         );
+    }
+
+    #[test]
+    fn the_subagent_style_is_its_own() {
+        let dir =
+            std::env::temp_dir().join(format!("magpie-status-substyle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // no [subagent] table: the shipped subagent look, not the
+        // session's; a given one wins, and [style] stays the session's
+        std::fs::write(
+            dir.join("config.toml"),
+            "base_url = \"https://gw.example/magpie\"\nkey = \"k\"\n\n[style]\norder = [\"phase\", \"total\"]\n",
+        )
+        .unwrap();
+        let c = Config::load(&dir).unwrap();
+        assert_eq!(c.style.order, vec![Field::Phase, Field::Total]);
+        assert_eq!(c.subagent.order, Style::subagent().order);
+        std::fs::write(
+            dir.join("config.toml"),
+            "base_url = \"https://gw.example/magpie\"\nkey = \"k\"\n\n[subagent]\norder = [\"bytes\", \"tps\"]\n",
+        )
+        .unwrap();
+        let c = Config::load(&dir).unwrap();
+        assert_eq!(c.subagent.order, vec![Field::Bytes, Field::Tps]);
+        assert_eq!(c.style.order, Style::default().order);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

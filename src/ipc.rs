@@ -17,13 +17,14 @@ use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// What the daemon keeps: every session's line, the ids of the routes
-/// allowed to move it, the configuration a read renders with, and the
-/// gateway's state for the line a session shows before its first request.
-/// A route earns the line by showing a reply or failing; a quiet success
-/// (a non-streamed helper call) never touches it.
+/// What the daemon keeps: every session's line and, inside it, one line
+/// per subagent of the session ("" is the conversation's own), the ids of
+/// the routes allowed to move a line, the configuration a read renders
+/// with, and the gateway's state for the line a session shows before its
+/// first request. A route earns its line by showing a reply or failing; a
+/// quiet success (a non-streamed helper call) never touches it.
 pub struct State {
-    pub sessions: HashMap<String, Session>,
+    pub sessions: HashMap<String, HashMap<String, Session>>,
     /// The last configuration read — a read that catches config.toml
     /// mid-edit keeps drawing with the last good one.
     pub cfg: Arc<Config>,
@@ -127,9 +128,10 @@ pub fn serve() -> std::io::Result<Endpoint> {
     }
 }
 
-/// Answer one request per connection: `S <session>` → the line (empty
-/// when none or stale), `P` → the pid, `L` → the log ring, `Q` → the pid,
-/// then exit. Only this user's processes are answered. Each connection
+/// Answer one request per connection: `S <session>` → the session's own
+/// line, `A <session> <agent>` → one subagent's line (empty when none),
+/// `P` → the pid, `L` → the log ring, `Q` → the pid, then exit. Only this
+/// user's processes are answered. Each connection
 /// has its own thread: a session's first ask may wait on the gateway's
 /// state, and the status line's next call must not queue behind it.
 pub fn spawn_server(endpoint: Endpoint, state: Arc<Mutex<State>>) {
@@ -162,15 +164,16 @@ fn answer(conn: UnixStream, state: &Arc<Mutex<State>>) {
     }
     let mut reply = String::new();
     let mut quit = false;
-    let mut cmd = line.trim_end().splitn(2, ' ');
-    match (cmd.next(), cmd.next()) {
-        (Some("S"), Some(session)) => reply = line_for(state, session),
-        (Some("P"), _) => reply = std::process::id().to_string(),
-        (Some("Q"), _) => {
+    let mut cmd = line.trim_end().splitn(3, ' ');
+    match (cmd.next(), cmd.next(), cmd.next()) {
+        (Some("S"), Some(session), _) => reply = line_for(state, session, ""),
+        (Some("A"), Some(session), Some(agent)) => reply = line_for(state, session, agent),
+        (Some("P"), _, _) => reply = std::process::id().to_string(),
+        (Some("Q"), _, _) => {
             reply = std::process::id().to_string();
             quit = true;
         }
-        (Some("L"), _) => reply = crate::logging::recent().join("\n"),
+        (Some("L"), _, _) => reply = crate::logging::recent().join("\n"),
         _ => {}
     }
     let mut conn = conn;
@@ -193,17 +196,33 @@ fn answer(conn: UnixStream, state: &Arc<Mutex<State>>) {
 /// and ccline's own budget must outlast that.
 const FIRST_WAIT: Duration = Duration::from_secs(4);
 
-/// A session's line: its route's, or the placeholder. A session with no
-/// line yet gets the gateway's state read for it — once, here, and never
-/// again for that session, so the greeting is a reading rather than a
-/// poll. The first ask waits up to `FIRST_WAIT` for it; a later session's
-/// ask takes what the daemon holds and refreshes it in the background.
-/// A placeholder that names no variable is its own text and reads nothing.
-fn line_for(state: &Arc<Mutex<State>>, session: &str) -> String {
+/// A session's line (`agent` "") or one of its subagent's: the route's,
+/// or the placeholder. A session with no line yet gets the gateway's
+/// state read for it — once, here, and never again for that session, so
+/// the greeting is a reading rather than a poll. The first ask waits up
+/// to `FIRST_WAIT` for it; a later session's ask takes what the daemon
+/// holds and refreshes it in the background. A subagent's line has no
+/// placeholder of its own: with no request of its own yet it is empty,
+/// and its fields are dressed by the `[subagent]` style. A placeholder
+/// that names no variable is its own text and reads nothing.
+fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str) -> String {
     let (cfg, wait) = {
         let mut st = state.lock().unwrap();
-        if let Some(route) = st.sessions.get(session).and_then(|s| s.route.as_ref()) {
-            return route.line(st.cfg.error_max_chars, &st.cfg.style);
+        if let Some(route) = st
+            .sessions
+            .get(session)
+            .and_then(|m| m.get(agent))
+            .and_then(|s| s.route.as_ref())
+        {
+            let style = if agent.is_empty() {
+                &st.cfg.style
+            } else {
+                &st.cfg.subagent
+            };
+            return route.line(st.cfg.error_max_chars, style);
+        }
+        if !agent.is_empty() {
+            return String::new();
         }
         if !status::wants(&st.cfg.placeholder) {
             return st.cfg.placeholder.clone();
@@ -283,6 +302,13 @@ fn request(cmd: &str) -> Option<String> {
 /// daemon is gone or knows nothing of the session.
 pub fn line(session: &str) -> Option<String> {
     let text = request(&format!("S {session}"))?;
+    (!text.is_empty()).then_some(text)
+}
+
+/// One subagent's line of a session. None when the daemon is gone or the
+/// subagent has had no request of its own yet.
+pub fn agent_line(session: &str, agent: &str) -> Option<String> {
+    let text = request(&format!("A {session} {agent}"))?;
     (!text.is_empty()).then_some(text)
 }
 
@@ -412,26 +438,36 @@ mod tests {
             std::env::set_var("TMPDIR", &dir)
         };
         let endpoint = serve().unwrap();
+        let main = Session {
+            route: Some(Route {
+                phase: "responding".into(),
+                provider: "p".into(),
+                model: "m".into(),
+                bytes: 123,
+                est_tok: 50,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let sub = Session {
+            route: Some(Route {
+                phase: "done".into(),
+                bytes: 456,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
         let state = Arc::new(Mutex::new(State {
             sessions: HashMap::from([(
                 "s1".to_string(),
-                Session {
-                    route: Some(Route {
-                        phase: "responding".into(),
-                        provider: "p".into(),
-                        model: "m".into(),
-                        bytes: 123,
-                        est_tok: 50,
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
+                HashMap::from([("".to_string(), main), ("a1".to_string(), sub)]),
             )]),
             cfg: Arc::new(crate::config::Config {
                 base_url: "https://gw.example/magpie".into(),
                 key: "k".into(),
                 error_max_chars: 0,
                 style: Style::default(),
+                subagent: Style::subagent(),
                 placeholder: "idle".into(),
             }),
             status: None,
@@ -445,6 +481,13 @@ mod tests {
             crate::render::ICON_BYTES
         );
         assert_eq!(line("s1").as_deref(), Some(expected.as_str()));
+        // a subagent's line is its own, in the subagent style; one with
+        // no request yet has nothing at all — no placeholder, no read
+        assert_eq!(
+            agent_line("s1", "a1").as_deref(),
+            Some(format!("done {} 456 B", crate::render::ICON_BYTES).as_str())
+        );
+        assert_eq!(agent_line("s1", "a2"), None);
         // no request yet: the placeholder as the state was last read. This
         // template names no variable, so it is its own text whatever the
         // read answered (it goes to gw.example and fails here).

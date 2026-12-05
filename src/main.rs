@@ -88,16 +88,22 @@ fn daemon_ensure() -> ExitCode {
     spawn::ensure()
 }
 
-/// The bare command: ask the daemon for the session's line.
+/// The bare command: ask the daemon for the line this status line is —
+/// the session's own, or the subagent's whose task ccline named.
 fn status_line() -> ExitCode {
     let input = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
-    let session = match config::session_of(&input) {
-        Some(s) => s,
+    let (session, agent) = match config::request_of(&input) {
+        Some(r) => r,
         None => return ExitCode::SUCCESS, // no session id: nothing to say
     };
     // the socket query is the whole cost; a dead daemon is restarted
     // after, so the status line is never held up by the bring-up
-    if let Some(text) = ipc::line(&session) {
+    let text = if agent.is_empty() {
+        ipc::line(&session)
+    } else {
+        ipc::agent_line(&session, &agent)
+    };
+    if let Some(text) = text {
         println!("{text}");
     }
     let _ = daemon_ensure();

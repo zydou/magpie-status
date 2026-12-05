@@ -1,20 +1,20 @@
-//! The daemon's feed loop: one SSE connection, every session's line kept
-//! in memory.
+//! The daemon's feed loop: one SSE connection, every session's line and
+//! each of its subagents' kept in memory.
 //!
-//! The state is one map — session id → its line's text — seeded from a
-//! snapshot on every (re)connect and moved by each event after it. A
-//! session's line stays after its request ends: `done` and `dropped` are
-//! lines of their own, and nothing is removed until the session's next
-//! request replaces it. Only a route that showed a reply or failed may
-//! replace it: a quiet non-streamed success (Claude Code's title helper
-//! and the like) leaves the line — and its last real reply's totals —
-//! alone. The
+//! The state is one map — session id → (subagent id → line) — seeded from
+//! a snapshot on every (re)connect and moved by each event after it; the
+//! conversation's own line is the entry under "". A line stays after its
+//! request ends: `done` and `dropped` are lines of their own, and nothing
+//! is removed until that session's or subagent's next request replaces
+//! it. Only a route that showed a reply or failed may replace a line: a
+//! quiet non-streamed success (Claude Code's title helper and the like)
+//! leaves the line — and its last real reply's totals — alone. The
 //! gateway this targets carries the route-events patch (cli-tools/magpie):
-//! every event names the session, and a streaming reply's running totals
-//! come as `route_progress` events. There is no unpatched fallback: an
-//! unpatched gateway yields no session, so the map stays empty (and the
-//! status item blank), which is the honest answer when the two versions
-//! don't match.
+//! every event names the session and the subagent it is of, and a
+//! streaming reply's running totals come as `route_progress` events.
+//! There is no unpatched fallback: an unpatched gateway yields no
+//! session, so the map stays empty (and the status item blank), which is
+//! the honest answer when the two versions don't match.
 
 use crate::config::{self, Config};
 use crate::ipc::{self, Session, State};
@@ -148,18 +148,22 @@ impl Feed {
     }
 }
 
-/// Move one session's line. Only a route that has shown a reply or failed
-/// may write it, and once it has, every phase of it follows to `done` /
-/// `dropped` (a retry's attempt line included). A quiet route — started,
-/// attempt, a non-streamed success — leaves the line alone: it is a
-/// helper call whose line would only push the last real reply's totals
-/// off the status item. A route without a session or an id is not
-/// tracked.
-fn track(sessions: &mut HashMap<String, Session>, r: &Route) {
+/// Move the line of the session and subagent the route is of. Only a
+/// route that has shown a reply or failed may write it, and once it has,
+/// every phase of it follows to `done` / `dropped` (a retry's attempt
+/// line included). A quiet route — started, attempt, a non-streamed
+/// success — leaves the line alone: it is a helper call whose line would
+/// only push the last real reply's totals off the status item. A route
+/// without a session or an id is not tracked.
+fn track(sessions: &mut HashMap<String, HashMap<String, Session>>, r: &Route) {
     if r.session.is_empty() || r.id.is_empty() {
         return;
     }
-    let s = sessions.entry(r.session.clone()).or_default();
+    let s = sessions
+        .entry(r.session.clone())
+        .or_default()
+        .entry(r.sub.clone())
+        .or_default();
     if s.shown.contains(&r.id) || r.worth_showing() {
         s.route = Some(r.clone());
         s.shown.insert(r.id.clone());
@@ -183,9 +187,9 @@ mod tests {
         }
     }
 
-    /// The session's line as a read would render it, the shipped style.
-    fn line(sessions: &HashMap<String, Session>, session: &str) -> String {
-        sessions[session]
+    /// The session's own line as a read would render it, the shipped style.
+    fn line(sessions: &HashMap<String, HashMap<String, Session>>, session: &str) -> String {
+        sessions[session][""]
             .route
             .as_ref()
             .expect("a line")
@@ -198,7 +202,7 @@ mod tests {
         // connecting: a quiet route does not touch the line
         track(&mut sessions, &route("started", "s1"));
         track(&mut sessions, &route("attempt", "s1"));
-        assert!(sessions["s1"].route.is_none());
+        assert!(sessions["s1"][""].route.is_none());
         // the first content puts it on the line
         let mut r = route("responding", "s1");
         r.ttft_ms = 1200;
@@ -343,5 +347,35 @@ mod tests {
         no_id.id.clear();
         track(&mut sessions, &no_id);
         assert!(sessions.is_empty());
+    }
+
+    #[test]
+    fn a_subagents_route_moves_its_own_line_only() {
+        let mut sessions = HashMap::new();
+        // the session's own reply leaves its line
+        let mut main = route("done", "s1");
+        main.id = "main".into();
+        main.bytes = 1000;
+        main.ttft_ms = 500;
+        track(&mut sessions, &main);
+        // a subagent of the same session answers concurrently
+        let mut sub = route("responding", "s1");
+        sub.id = "sub1".into();
+        sub.sub = "a1".into();
+        sub.bytes = 400;
+        sub.ttft_ms = 300;
+        track(&mut sessions, &sub);
+        // the session's line is its own still; the subagent's is separate
+        assert_eq!(
+            line(&sessions, "s1"),
+            format!("done {ICON_BYTES} 1000 B {ICON_TTFT} 0.5s")
+        );
+        let sub_line = sessions["s1"]["a1"].route.as_ref().unwrap();
+        assert_eq!(
+            sub_line.line(0, &Style::subagent()),
+            format!("responding {ICON_BYTES} 400 B")
+        );
+        // another subagent has had nothing yet
+        assert!(!sessions["s1"].contains_key("a2"));
     }
 }

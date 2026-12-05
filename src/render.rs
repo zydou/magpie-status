@@ -115,6 +115,24 @@ pub struct Style {
     pub error: Part,
 }
 
+impl Style {
+    /// The shipped subagent look: what a subagent line needs while the
+    /// subagent works — the phase, its reply's size and estimate, the
+    /// rate, and a failure's text — not the session line's ledger.
+    pub fn subagent() -> Style {
+        Style {
+            order: vec![
+                Field::Phase,
+                Field::Bytes,
+                Field::Tok,
+                Field::Tps,
+                Field::Error,
+            ],
+            ..Style::default()
+        }
+    }
+}
+
 impl Default for Style {
     fn default() -> Style {
         Style {
@@ -210,14 +228,18 @@ impl<'de> Deserialize<'de> for Style {
     }
 }
 
-/// One route as the patched gateway tells it: its id, which session, the
-/// phase, the request's purpose, the last try's vendor/model, its error,
-/// its failure flag, and the running totals.
+/// One route as the patched gateway tells it: its id, which session and
+/// which of the session's subagents made it, the phase, the request's
+/// purpose, the last try's vendor/model, its error, its failure flag, and
+/// the running totals.
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct Route {
     pub id: String,
     pub session: String,
+    /// The Claude Code subagent the request is of; "" for the
+    /// conversation's own turns.
+    pub sub: String,
     pub kind: String,
     pub provider: String,
     pub model: String,

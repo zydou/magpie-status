@@ -40,7 +40,7 @@ dropped: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s �
 
 The tool targets this deployment's patched gateway
 ([cli-tools/magpie](https://github.com/zydou/cli-tools/tree/main/magpie)):
-the route-events feed there tells each route's session, the try's error text, and streams a `route_progress` event with the reply's running bytes / estimated tokens. There is no fallback for an unpatched gateway — it tells no session, so the map stays empty and the status item stays blank. That is the honest answer when the two versions don't match.
+the route-events feed there tells each route's session and the Claude Code subagent it is of, the try's error text, and streams a `route_progress` event with the reply's running bytes / estimated tokens. There is no fallback for an unpatched gateway — it tells no session, so the map stays empty and the status item stays blank. That is the honest answer when the two versions don't match.
 
 ## Styling the line
 
@@ -98,6 +98,24 @@ prefix = " · "
 
 The style is read with the rest of the config, so a change lands on the daemon's next (re)connect — `magpie-status restart` applies it at once. The render path itself never reads config.toml.
 
+## Subagent lines
+
+Claude Code draws a line under each running background agent (`subagentStatusLine`), and the one command serves those too. The daemon keeps one line per subagent beside the session's own: a subagent's line follows only that subagent's requests, never its lead's, and the session's line follows only the conversation's own turns. ccline hands each task's line its own task alone on stdin and keeps its output under that task's cache entry, so several running subagents never show each other's reading. Give the subagent `cmd` `cache_s = 0` (the ccline default is 10 s) to keep it live.
+
+A subagent line takes its own style, `[subagent]`, with the same `order` / prefix / suffix shape as `[style]` — a field left out never shows:
+
+```toml
+[subagent]
+order = ["phase", "bytes", "tok", "tps", "error"]
+
+[subagent.bytes]
+prefix = " 󰳿 "
+[subagent.tok]
+prefix = " ≈ "
+```
+
+That is also the shipped subagent look: fewer fields than the session's line, since the task row already tells the model and its elapsed time. There is no placeholder on a subagent line — before its first request it shows nothing and Claude Code keeps its own row text; a finished request stays until the subagent's next one.
+
 ## Setup
 
 ```sh
@@ -112,7 +130,7 @@ $EDITOR ~/.config/magpie-status/config.toml
 magpie-status ensure    # start the daemon
 ```
 
-ccline's config (`~/.claude/ccline/config.toml`) keeps the `cmd` metric as it was — the bare command reads stdin and prints the line, like the bash script before it. A line stays after its request ends; a dead daemon is told by the failed socket connect, so a dead one leaves a blank item and a live one keeps the last state.
+ccline's config (`~/.claude/ccline/config.toml`) keeps the `cmd` metric as it was — the bare command reads stdin and prints the line, like the bash script before it. The same command is the `subagent` line's `cmd`; with `subagentStatusLine` pointed at ccline, each running subagent gets its own line. A line stays after its request ends; a dead daemon is told by the failed socket connect, so a dead one leaves a blank item and a live one keeps the last state.
 
 A line lives only in the daemon's memory, so a daemon restart (an upgrade, a crash, a reboot) loses every session's `done`/`dropped` line at once: each window reads `placeholder` until that session sends its next request. The snapshot that a reconnect takes names only the requests going at that moment, so it cannot bring a finished line back — that is by design, and no line is written to disk to survive the restart.
 

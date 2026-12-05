@@ -97,3 +97,37 @@ suffix = ""
 [style.error]
 prefix = " · error: "
 suffix = ""
+
+# ── A subagent's line ────────────────────────────────────────────────────
+# Claude Code's subagentStatusLine draws one line per running subagent;
+# this is the magpie widget on those lines. A subagent's line follows only
+# that subagent's requests, the session's line only the conversation's
+# own. Same shape as [style]: a field left out of `order` never shows.
+# There is no placeholder on a subagent line — before its first request
+# it shows nothing, and Claude Code keeps its own row text.
+#
+# The shipped look is the compact one below (the task row already tells
+# the model and its elapsed time).
+
+[subagent]
+order = ["phase", "bytes", "tok", "tps", "error"]
+
+[subagent.phase]
+prefix = ""
+suffix = ""
+
+[subagent.bytes]
+prefix = " 󰳿 "
+suffix = ""
+
+[subagent.tok]
+prefix = " ≈ "
+suffix = " tok"
+
+[subagent.tps]
+prefix = " 󰓅 "
+suffix = " tok/s"
+
+[subagent.error]
+prefix = " · error: "
+suffix = ""
