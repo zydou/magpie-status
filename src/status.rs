@@ -123,6 +123,36 @@ pub fn render(template: &str, status: Option<&Status>) -> String {
     out
 }
 
+/// A template's windows filled, without the placeholder's own segment
+/// rule: the words around an unread variable stay, and the variable
+/// reads empty — a `fields` template owns its whole shape. `{placeholder}`
+/// is the greeting's own rendered text, whole.
+pub fn render_template(template: &str, status: Option<&Status>) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        let Some(rel) = rest[open..].find('}') else {
+            out.push_str(rest);
+            return out;
+        };
+        let close = open + rel;
+        let name = &rest[open + 1..close];
+        out.push_str(&rest[..open]);
+        if name == "placeholder" {
+            out.push_str(&render(DEFAULT_PLACEHOLDER, status));
+        } else {
+            match variable(name, status) {
+                None => out.push_str(&rest[open..=close]), // not a variable: stays written
+                Some(None) => {}                           // a window, but nothing read
+                Some(Some(value)) => out.push_str(&value),
+            }
+        }
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// One segment filled in. None when it names a variable the gateway
 /// didn't answer: the segment goes with it. A name that isn't a variable
 /// is left as written, so a typo stays visible.
@@ -149,8 +179,10 @@ fn segment(text: &str, status: Option<&Status>) -> Option<String> {
 }
 
 /// A variable's value: the outer None for a name that isn't one, the
-/// inner None for one the gateway didn't answer.
-fn variable(name: &str, status: Option<&Status>) -> Option<Option<String>> {
+/// inner None for one the gateway didn't answer. The inner None is only
+/// the placeholder's own segment rule (the segment goes whole); a
+/// `fields` template fills what it can.
+pub fn variable(name: &str, status: Option<&Status>) -> Option<Option<String>> {
     let days = window_days(name)?;
     let Some(usage) = status.and_then(|s| s.usage.as_ref()) else {
         return Some(None); // a window, but nothing was read to fill it

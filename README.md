@@ -111,6 +111,17 @@ magpie-status fields placeholder            # magpie · 1d 188M Tokens $2.4 / 7d
 - `placeholder` in the list is the session's greeting: with no request yet it is the whole answer (the same template the bare command would head the line with), and once the session has a line it reads as nothing;
 - an unknown name is dropped; every field the line has is available — `phase, kind, provider, model, bytes, tok, attempt, fallback, ttft, tps, total, error, placeholder`.
 
+A selection may instead be a **template** — `{provider}/{model}` — with each `{field}` the field's bare value and every other character as written:
+
+```sh
+magpie-status fields '{provider}/{model}'           # sensenova/glm-4.7
+magpie-status fields '{phase}: {provider}/{model}'  # responding: sensenova/glm-4.7
+```
+
+- a field that isn't showing makes its variable empty — the words around it stay, so `{provider}/{model}` with no model reads `sensenova/`;
+- an unknown name stays written (`{nope}` visibly wrong), and `{placeholder}` is the greeting — answered whole when the session has no line, empty once it has one;
+- an unterminated `{` is literal to the end.
+
 A ccline config gives each item its own color by pointing several `cmd` metrics at the one command, each with its own `fields` argument (their cache entries are keyed by the whole command, so they never share); `icon` and the item's wording replace the prefix/suffix the dressed line would carry. Give each `cache_s = 0` to keep the reading live.
 
 ## Subagent lines

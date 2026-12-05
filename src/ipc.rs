@@ -180,8 +180,10 @@ fn answer(conn: UnixStream, state: &Arc<Mutex<State>>) {
         }
         (Some("A"), Some(session), Some(rest)) => {
             // the rest is the agent's id, then an optional `F <fields>`
+            // — split at the last ` F `, so a template's own spaces
+            // (and an ` F ` inside one) stay the template's
             let (agent, fields) = rest
-                .split_once(" F ")
+                .rsplit_once(" F ")
                 .map(|(a, f)| (a, Some(f)))
                 .unwrap_or((rest, None));
             reply = line_for(state, session, agent, fields);
@@ -224,14 +226,22 @@ const FIRST_WAIT: Duration = Duration::from_secs(4);
 /// and its fields are dressed by the `[subagent]` style. A placeholder
 /// that names no variable is its own text and reads nothing.
 ///
-/// `fields` (Some) narrows the answer to those fields' bare values,
-/// single-space joined: the shape a status line that gives each field
-/// its own item asks for. `placeholder` in the list is the session's
-/// greeting — the usage template — so a selection that names it is
-/// answered with the greeting while the session has no line, and
-/// without it while it has one.
+/// `fields` (Some) narrows the answer. A bare name list reads those
+/// fields' values, single-space joined — the shape a status line that
+/// gives each field its own item asks for; `placeholder` in the list is
+/// the session's greeting, answered while the session has no line and
+/// empty once it has one. A template — `{provider}/{model}` — reads
+/// exactly as written, each `{field}` its value; the gateway's own
+/// numbers ({1d} … {90d}, `{placeholder}`) are filled from the same
+/// read the greeting takes, whether or not the session has a line.
 fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Option<&str>) -> String {
-    let selection = fields.map(parse_fields);
+    let template = fields.and_then(parse_template);
+    let bare_names = fields.map(parse_fields).filter(|l| !l.is_empty());
+    let is_template = template.is_some();
+    // the text left to fill with the gateway's own numbers, when the
+    // selection names any: a line's template with windows in it, or the
+    // greeting itself
+    let mut usage_text = None;
     let placeholder = {
         let st = state.lock().unwrap();
         if let Some(route) = st
@@ -240,17 +250,27 @@ fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Optio
             .and_then(|m| m.get(agent))
             .and_then(|s| s.route.as_ref())
         {
-            return match selection {
-                // the greeting in a selection is only what a session with
-                // no line yet reads; a route's line answers with the
-                // route's fields alone
-                Some(list) => list
-                    .iter()
-                    .filter(|f| !matches!(f, Field::Placeholder))
-                    .filter_map(|f| route.value(*f, st.cfg.error_max_chars))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                None => {
+            match (&template, &bare_names) {
+                // a template reads exactly as written, each `{field}` its
+                // bare value, nothing between them left out. The usage
+                // windows ({1d} … {90d}) and {placeholder} are the
+                // gateway's own numbers, not the route's: a template that
+                // names one falls to the tail below for them, line or no
+                // line; a template that names none is its answer here
+                (Some(t), _) => {
+                    let text = render_template(t, route, st.cfg.error_max_chars);
+                    if names_usage(&text) {
+                        usage_text = Some(text);
+                        String::new() // filled by the tail below
+                    } else {
+                        text
+                    }
+                }
+                // a plain list reads each named field, single-space
+                // joined; the greeting in it is only what a session with
+                // no line yet reads
+                (None, Some(list)) => join_fields(list, route, st.cfg.error_max_chars),
+                (None, None) => {
                     let style = if agent.is_empty() {
                         &st.cfg.style
                     } else {
@@ -258,21 +278,30 @@ fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Optio
                     };
                     route.line(st.cfg.error_max_chars, style)
                 }
+            }
+        } else if !agent.is_empty() {
+            return String::new();
+        } else {
+            // no line yet: a selection is answered with its greeting
+            // alone, so one that names no placeholder is empty here — a
+            // plain list or a template alike (the placeholder is a
+            // variable like any other, and a session with no line has
+            // only that to say)
+            let names_greeting = match (&bare_names, &template) {
+                (Some(list), _) => list.contains(&Field::Placeholder),
+                (None, Some(t)) => names_usage(t),
+                (None, None) => true, // no narrowing: the dressed line greets
             };
+            if !names_greeting {
+                return String::new();
+            }
+            st.cfg.placeholder().to_string()
         }
-        if !agent.is_empty() {
-            return String::new();
-        }
-        // no line yet: a selection is answered with its greeting alone,
-        // so one that names no placeholder is empty here
-        if let Some(list) = &selection
-            && !list.contains(&Field::Placeholder)
-        {
-            return String::new();
-        }
-        st.cfg.placeholder().to_string()
     };
-    if !status::wants(&placeholder) {
+    // a line's template that names the gateway's own numbers takes the
+    // same read the greeting does
+    let placeholder = usage_text.take().unwrap_or(placeholder);
+    if !status::wants(&placeholder) && !placeholder.contains("{placeholder}") {
         return placeholder;
     }
     // this session's one read, unless one is already out: a session
@@ -305,31 +334,99 @@ fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Optio
     if let Some(rx) = wait {
         let _ = rx.recv_timeout(FIRST_WAIT);
     }
+    // the greeting keeps its own shape — segments dropped whole when
+    // their window went unanswered — while a `fields` template keeps
+    // every word of its own
     let st = state.lock().unwrap();
-    status::render(&placeholder, st.status.as_ref())
+    let status = st.status.as_ref();
+    match is_template {
+        true => status::render_template(&placeholder, status),
+        false => status::render(&placeholder, status),
+    }
 }
 
-/// The fields an `F` clause names, in its order; a name that isn't a
+/// A selection's text: each showing field's bare value, single-space
+/// joined. A field that isn't showing drops out, an unknown name never
+/// got in, and the placeholder is not a route's field to join.
+fn join_fields(list: &[Field], route: &Route, error_max_chars: usize) -> String {
+    list.iter()
+        .filter(|f| !matches!(f, Field::Placeholder))
+        .filter_map(|f| route.value(*f, error_max_chars))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A template selection — `{provider}/{model}` — when the clause reads
+/// as one: a `{field}` in it, in braces. A bare name list (`phase,bytes`)
+/// is not a template; None.
+fn parse_template(clause: &str) -> Option<&str> {
+    let open = clause.find('{')?;
+    clause[open..].contains('}').then_some(clause)
+}
+
+/// A template's text: each `{field}` the field's bare value, and every
+/// other character as written. A field that isn't showing makes its
+/// variable empty (the words around it stay), so `{provider}/{model}`
+/// with no model reads `sensenova/`; an unknown name stays written,
+/// `{nope}` visibly wrong. The usage windows ({1d} … {90d}) and
+/// `{placeholder}` are the gateway's own numbers, not the route's:
+/// they are left for `fill_usage`, beside this function.
+fn render_template(t: &str, route: &Route, error_max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut rest = t;
+    while let Some(open) = rest.find('{') {
+        let Some(rel) = rest[open..].find('}') else {
+            out.push_str(rest);
+            return out;
+        };
+        let close = open + rel;
+        out.push_str(&rest[..open]);
+        let name = &rest[open + 1..close];
+        match parse_field(name) {
+            Some(Field::Placeholder) => out.push_str("{placeholder}"), // fill_usage's
+            Some(field) => out.push_str(&route.value(field, error_max_chars).unwrap_or_default()),
+            None => out.push_str(&rest[open..=close]),
+        }
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether a template names the gateway's own numbers — a usage window
+/// ({1d} … {90d}) or the placeholder, which is read from them.
+fn names_usage(t: &str) -> bool {
+    ["{1d}", "{7d}", "{30d}", "{60d}", "{90d}", "{placeholder}"]
+        .iter()
+        .any(|v| t.contains(v))
+}
+
+/// The fields a plain list names, in its order; a name that isn't a
 /// field is dropped. An empty clause reads as none.
 fn parse_fields(list: &str) -> Vec<Field> {
     list.split(',')
-        .filter_map(|name| match name.trim() {
-            "phase" => Some(Field::Phase),
-            "kind" => Some(Field::Kind),
-            "provider" => Some(Field::Provider),
-            "model" => Some(Field::Model),
-            "bytes" => Some(Field::Bytes),
-            "tok" => Some(Field::Tok),
-            "attempt" => Some(Field::Attempt),
-            "fallback" => Some(Field::Fallback),
-            "ttft" => Some(Field::Ttft),
-            "tps" => Some(Field::Tps),
-            "total" => Some(Field::Total),
-            "error" => Some(Field::Error),
-            "placeholder" => Some(Field::Placeholder),
-            _ => None,
-        })
+        .filter_map(|name| parse_field(name.trim()))
         .collect()
+}
+
+/// One field by its config name, None for a name that isn't one.
+fn parse_field(name: &str) -> Option<Field> {
+    match name {
+        "phase" => Some(Field::Phase),
+        "kind" => Some(Field::Kind),
+        "provider" => Some(Field::Provider),
+        "model" => Some(Field::Model),
+        "bytes" => Some(Field::Bytes),
+        "tok" => Some(Field::Tok),
+        "attempt" => Some(Field::Attempt),
+        "fallback" => Some(Field::Fallback),
+        "ttft" => Some(Field::Ttft),
+        "tps" => Some(Field::Tps),
+        "total" => Some(Field::Total),
+        "error" => Some(Field::Error),
+        "placeholder" => Some(Field::Placeholder),
+        _ => None,
+    }
 }
 
 /// Remove the socket file on the way out (macOS only; a no-op on Linux,
@@ -591,21 +688,59 @@ mod tests {
         // attempt (1) and total (no ms) aren't showing: dropped, not
         // zeroed
         assert_eq!(fields_line("s1", "attempt,total").as_deref(), None);
+        // a template reads exactly as written, each {field} its value —
+        // the way to word a pair as one id
+        assert_eq!(
+            fields_line("s1", "{provider}/{model}").as_deref(),
+            Some("p/m")
+        );
+        assert_eq!(
+            fields_line("s1", "{phase}: {provider}/{model} ({bytes})").as_deref(),
+            Some("responding: p/m (123 B)")
+        );
+        // a field that isn't showing makes its variable empty; the
+        // words around it stay
+        assert_eq!(
+            fields_line("s1", "{model} [{total}]").as_deref(),
+            Some("m []")
+        );
+        // an unknown name stays written, visibly wrong
+        assert_eq!(fields_line("s1", "{nope}").as_deref(), Some("{nope}"));
+        // attempt (1) and total (no ms) aren't showing: dropped, not
+        // zeroed
+        assert_eq!(fields_line("s1", "attempt,total").as_deref(), None);
         // the placeholder in a selection is the greeting: with a line, it
         // reads as nothing extra (the route's fields answer); without
-        // one, it is the whole answer
+        // one, it is the whole answer — a plain list and a template
+        // alike
         assert_eq!(
             fields_line("s1", "placeholder,phase").as_deref(),
             Some("responding")
         );
+        // {placeholder} is the greeting's rendered text, whole: the
+        // read fails here (gw.example), so the template's own literal
+        // words are all it reads
+        assert_eq!(
+            fields_line("s1", "{placeholder} {phase}").as_deref(),
+            Some("magpie responding")
+        );
         assert_eq!(fields_line("nope", "placeholder").as_deref(), Some("idle"));
+        assert_eq!(
+            fields_line("nope", "{placeholder}").as_deref(),
+            Some("idle")
+        );
         // a selection that names no placeholder answers nothing for a
         // session with no line
         assert_eq!(fields_line("nope", "phase").as_deref(), None);
+        assert_eq!(fields_line("nope", "{phase}").as_deref(), None);
         // a subagent's selection is its own line's fields
         assert_eq!(
             agent_fields_line("s1", "a1", "phase,bytes").as_deref(),
             Some("done 456 B")
+        );
+        assert_eq!(
+            agent_fields_line("s1", "a1", "{phase} ({bytes})").as_deref(),
+            Some("done (456 B)")
         );
         assert_eq!(agent_fields_line("s1", "a2", "phase"), None);
         assert!(pid().is_some());

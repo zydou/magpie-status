@@ -36,18 +36,24 @@ fn main() -> ExitCode {
         "" => status_line(None),
         // fields phase,provider,model — the bare command narrowed to
         // those fields, each a bare value, single-space joined, for a
-        // status line that lays each field out as its own item
-        "fields" => match std::env::args().nth(2) {
-            Some(fields) if !fields.trim().is_empty() => status_line(Some(&fields)),
-            _ => {
+        // status line that lays each field out as its own item; or a
+        // template '{provider}/{model}' — the fields in it, its other
+        // characters as written. Every argument after `fields` is the
+        // selection, joined by spaces, so a quoted template keeps its
+        // own spaces
+        "fields" => {
+            let selection = std::env::args().skip(2).collect::<Vec<_>>().join(" ");
+            if selection.trim().is_empty() {
                 eprintln!(
-                    "usage: magpie-status fields <field,field,…>\n\n\
+                    "usage: magpie-status fields <field,field,… | {{field}}/{{field}}…>\n\n\
                            fields: phase, kind, provider, model, bytes, tok, attempt, fallback,\n\
                            ttft, tps, total, error, placeholder"
                 );
                 ExitCode::FAILURE
+            } else {
+                status_line(Some(&selection))
             }
-        },
+        }
         "daemon" => feed::run_daemon(),
         "stop" => {
             if ipc::stop() {
@@ -85,7 +91,8 @@ fn main() -> ExitCode {
                  usage: magpie-status [command]\n\n\
                  (none)    the status line's read: the session's line, from the daemon\n\
                  fields    the same read, narrowed to the fields named: bare values,\n\
-                           single-space joined (fields phase,provider,model)\n\
+                           single-space joined (fields phase,provider,model), or a\n\
+                           template of them (fields '{{provider}}/{{model}}')\n\
                  daemon    run the SSE feed in the foreground\n\
                  ensure    start the daemon if it isn't running (no-op when it is)\n\
                  stop      stop the running daemon\n\
