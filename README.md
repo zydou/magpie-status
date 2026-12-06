@@ -1,55 +1,116 @@
 # magpie-status
 
-The magpie gateway's routing, live, on the status line — one Rust binary in two shapes:
+magpie 网关的路由状态，实时显示在状态栏上——一个 Rust 二进制，两种形态：
 
-- **bare** (no args): the status line's foreground command. Claude Code's JSON state arrives on stdin, the daemon is asked over its socket for the session's line, that goes to stdout. One connect, no file, no network: well under a millisecond.
-- **`daemon`**: holds one SSE connection to the gateway's `/v1/magpie/route-events`, keeps every session's line in memory, and answers the bare command over a **Unix socket** (an abstract name on Linux, a `$TMPDIR` socket file on macOS — see Platforms). The bare command self-spawns it when it finds it dead — the status line's own once-a-second call is the watchdog.
+- **裸命令**（无参数）：状态栏的前台命令。Claude Code 的状态 JSON 从 stdin 进来，向 daemon 查询本会话的一行状态，输出到 stdout。一次 socket 连接，不碰文件、不上网络：2 毫秒以内。
+- **`daemon`**：持有到网关 `/v1/magpie/route-events` 的一条 SSE 连接，把每个会话的行保存在内存里，通过 **Unix socket**（Linux 是抽象名，macOS 是 `$TMPDIR` 下的 socket 文件——见[平台](#平台)）应答裸命令。裸命令发现 daemon 死了会自行拉起——状态栏每秒一次的调用本身就是看门狗。
 
-Nothing is written to disk. State lives in the daemon's memory. The process channel is a Unix socket, and it differs by platform because the kernels do:
+任何数据都不落盘。状态只活在 daemon 的内存里；进程间通道是 Unix socket，Linux 上是内核里的一个抽象名（无路径、无文件），macOS 上是用户私有 `$TMPDIR` 里的 socket 文件。`connect` 就是存活探针，而且只应答本 uid 的进程（Linux `SO_PEERCRED`，macOS `LOCAL_PEERCRED`）。
 
-|       | endpoint                                                         | single-instance gate |
-| ----- | ---------------------------------------------------------------- | -------------------- |
-| Linux | abstract name `\0magpie-status-<uid>` — no file, no path         | the abstract `bind` itself (atomic, gone with the process) |
-| macOS | a socket file in the user's private `$TMPDIR` (mode 0600), empty | an `flock` on a sibling lock file (gone with the process), then bind |
+## 这一行显示什么
 
-Either way a `connect` is the liveness probe, and only this uid's processes are answered (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS). On macOS a daemon killed with SIGKILL leaves one empty socket file in `$TMPDIR`; the next daemon takes the flock and replaces it, and the OS prunes `$TMPDIR` on its own.
-
-## What the line shows
-
-The line is the gateway's own phase, untranslated, then the details the patched feed carries:
+行是网关自己的 phase 原文，加上补丁版 feed 携带的细节：
 
 ```text
 started 󰳿 0 B
-attempt: sensenova/glm-5.3 󰳿 0 B
-responding: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s
-attempt_done: trae-cn/deepseek 󰳿 21.5 KB ≈ 480 tok · attempt 2 · fallback 󰉑 0.8s 󰓅 152 tok/s 󰎄 2.8s · error: quota used up
-done: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s 󰎄 3.4s
-done (compact): sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s 󰎄 3.4s
-dropped: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s 󰎄 3.4s
+attempt: anthropic/claude-opus-5-5 󰳿 0 B
+responding: anthropic/claude-opus-5-5 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s
+attempt_done: anthropic/claude-opus-5-5 󰳿 21.5 KB ≈ 480 tok · attempt 2 · fallback 󰉑 0.8s 󰓅 152 tok/s 󰎄 2.8s · error: quota used up
+done: anthropic/claude-opus-5-5 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s 󰎄 3.4s
+done (compact): anthropic/claude-opus-5-5 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s 󰎄 3.4s
+dropped: anthropic/claude-opus-5-5 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s 󰎄 3.4s
 ```
 
-- the byte count is always shown, led by 󰳿; the token estimate joins it once the gateway has learned a rate for that provider/model, as a raw count (`2300 tok`, never `2.3k`);
-- `attempt`/`fallback` appear only once a retry has happened;
-- 󰉑 is the time to the first content byte, and 󰓅 the generation rate (the estimate over total minus ttft) — only a streamed reply has the numbers, and a reply still streaming shows a running rate (the elapsed time taken from the content's last arrival, since the gateway reports no total until `done`);
-- 󰎄 is the request's (or finished try's) wall time; a non-streamed request tells just bytes and total;
-- the request's purpose is named in parentheses when the gateway knows one (`compact`, `agent_summary+inferred`, …);
-- `error` is the last try's error text, truncated at `error_max_chars` characters (0 keeps all of it);
-- a finished request keeps its line (`done`/`dropped`) until the session's next request replaces it;
-- a session with no request yet — or whose line the daemon lost when it restarted — reads `placeholder`, a template filled from the gateway **once per new session** (never polled), configured as `[style.placeholder] template`. Its variables are `{1d}`, `{7d}`, `{30d}`, `{60d}` and `{90d}` — the tokens and cost over that many calendar days, from **one** `GET /v1/magpie/usage?period=last:2160h` (90 days back, bucketed by day; `last:` takes hours, and a longer window would bucket by week). Tokens are `input + output + cache_read`, in millions to one decimal or billions to two past a thousand millions; cost to one decimal. Trailing zeros are dropped, so `$236.0` reads `$236` and `36.0M` reads `36M`. The shipped value is `magpie · {1d} / {7d} / {30d} / {60d} / {90d}`, which reads `magpie · 1d 124.9M Tokens $1.6 / 7d 1.12B Tokens $112.9 / …`. A log shorter than the window sums the days it has. A segment between ` · ` whose variable the gateway didn't answer is dropped whole, so an unreachable gateway leaves only the template's literal words; `template = ""` shows nothing, and a template with no variable (`idle`) is shown as written and costs no read;
-- only a request that showed a reply or failed is followed at all: a quiet non-streamed success — Claude Code's title-helper calls — never touches the line, so the last real reply's totals stay up. The same rule means a real request's `started`/`attempt` phases appear only once its first content does (the feed cannot tell the two apart before that).
+- 字节数恒显示，`󰳿` 引导；网关学到该 provider/model 的速率后 token 估算值随行显示（原始数字，`2300 tok`，绝不写 `2.3k`）；
+- `attempt`/`fallback` 只在发生过重试后出现；
+- `󰉑` 是首内容字节耗时，`󰓅` 是生成速率（估算值除以总时长减 ttft）——只有流式回复有这两个数，回复还在流时显示运行中的速率（时长取内容最后到达时刻，因为网关在 `done` 前不报总时长）；
+- `󰎄` 是请求（或已结束的 try）的墙钟时长；非流式请求只有字节数和总时长；
+- 请求的用途在网关知道时用括号标注（`compact`、`agent_summary+inferred`……）；
+- `error` 是最后一次 try 的错误文本，超过 `error_max_chars` 字符时截断（0 = 全文保留）；
+- 已完成的请求保留其行（`done`/`dropped`），直到该会话的下一个请求替换它；
+- 会话还没有请求时——或 daemon 重启丢了它的行——读 `placeholder`：一个模板，**每个新会话只从网关读一次**（从不轮询），配置在 `[style.placeholder] template`。变量 `{1d}`、`{7d}`、`{30d}`、`{60d}`、`{90d}` 是这些天内的 token 与花费，来自**一次** `GET /v1/magpie/usage?period=last:2160h`（90 天，按天分桶）。token 是 `input + output + cache_read`，百万级一位小数、过十亿两位小数；花费一位小数。尾零去掉：`$236.0` 读作 `$236`，`36.0M` 读作 `36M`。日志短于窗口时按已有天数求和。` · ` 之间有变量未应答的整段丢弃，所以网关不可达时只剩模板里的字面文字；`template = ""` 什么都不显示；无变量的模板（`idle`）按原文显示、不产生任何读取；
+- 只有显示过回复或失败过的请求才上状态行：安静的非流式成功（Claude Code 的标题辅助调用）永远不碰这一行，上一个真实回复的总量因此保得住。同一条规则意味着真实请求的 `started`/`attempt` 阶段只在首个内容出现后才显示（feed 在那之前分不出两者）。
 
-The tool targets this deployment's patched gateway
-([cli-tools/magpie](https://github.com/zydou/cli-tools/tree/main/magpie)):
-the route-events feed there tells each route's session and the Claude Code subagent it is of, the try's error text, and streams a `route_progress` event with the reply's running bytes / estimated tokens. There is no fallback for an unpatched gateway — it tells no session, so the map stays empty and the status item stays blank. That is the honest answer when the two versions don't match.
+本工具面向打了补丁的网关（[cli-tools/magpie](https://github.com/zydou/cli-tools/tree/main/magpie)）：那里的 route-events feed 会说出每条路由的 session、它所属的 Claude Code 子代理、try 的错误文本，并在回复流式进行时以 `route_progress` 事件给出运行中的字节数 / token 估算值，还携带座位身份和 try 的实际参数（账号、effort、精确 token 计数等，见[字段清单](#字段清单)）。对未打补丁的网关没有回退——它不说 session，映射表就一直是空的，状态项就一直空白。这是两个版本不匹配时最诚实的答案。
 
-## Styling the line
+## 字段清单
 
-Both the order of the fields and each field's dressing are yours, in `config.toml`. A field left out of `order` never shows:
+29 个字段。`[style] order` 的名字、`fields` 子命令的名字、模板里的 `{field}` 用的都是下表左列的名字。一个字段不显示（估算值还是 0、没发生重试、没有错误、计数是 0）时就是没有这个值：列表里被丢弃、模板里是空变量——状态项宁可空白也不给错的数。
+
+### 请求标识
+
+| 字段       | 含义                                                                                     | 示例值 |
+| ---------- | ---------------------------------------------------------------------------------------- | ------ |
+| `phase`    | 网关原始阶段：`started` / `attempt` / `responding` / `attempt_done` / `done` / `dropped` | `done` |
+| `kind`     | 请求用途，网关知道时才有                                                                 | `compact` |
+| `provider` | 路由到的服务提供方                                                                       | `anthropic` |
+| `model`    | 实际应答的模型                                                                           | `claude-opus-5-5` |
+
+### 流量与进度（流式回复的运行值）
+
+| 字段    | 含义                                                                 | 示例值 |
+| ------- | -------------------------------------------------------------------- | ------ |
+| `bytes` | 回复字节数，自动换单位（B 整数，KB 一位小数，MB 两位小数，尾零去掉） | `19 KB` |
+| `tok`   | 运行中的 token 估算（网关按学到的速率估）                            | `129`  |
+| `ttft`  | 首内容字节耗时                                                       | `2.1s` |
+| `tps`   | 生成速率 = 估算 token ÷ (总时长 − ttft)，流式中是运行值              | `151`  |
+| `total` | 请求总耗时（`done` 后是最终值）                                      | `3.9s` |
+
+### 重试与错误
+
+| 字段        | 含义                                        | 示例值 |
+| ----------- | ------------------------------------------- | ------ |
+| `attempt`   | 第几次尝试，>1 才显示                       | `2`    |
+| `fallback`  | 是否走了回退路由（固定显示 `fallback`）     | `fallback` |
+| `error`     | 上次 try 的错误文本，`error_max_chars` 截断 | `quota used up` |
+| `restWhy`   | 前一个座位为何冷却（429 之类）              | `failQuota` |
+| `restUntil` | 冷却到何时（RFC 3339）                      | `2026-12-06T05:23:29Z` |
+
+### 座位身份
+
+| 字段       | 含义                                                                                                                   | 示例值 |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------- | ------ |
+| `account`  | 应答的账号或 key 的名字——账号显示 magpie 后台起的**自定义名**（起过名就是它，没起过才是原始标识），key 座位显示 key 名 | `seat-two` |
+| `seatUser` | 座位的真实登录身份，其 account 名只是标签时才有（Codex 自带的登录）                                                    | `someone@id.vendor` |
+
+### try 的实际参数
+
+| 字段       | 含义                                                                | 示例值 |
+| ---------- | ------------------------------------------------------------------- | ------ |
+| `effort`   | 推理力度                                                            | `max`  |
+| `tier`     | 服务层级（`fast` / `ultrafast` / `default`）                        | `default` |
+| `wire`     | 实际出站的模型 id，与 `model` 不同时才有（改名或映射过的模型）      | `claude-opus-5-5-1017` |
+| `upstream` | 聚合器说它背后真正应答的提供方（OpenRouter 的 DeepInfra、Novita……） | `vendor-x` |
+
+### 精确 token 计数（`done` 后网关数出来的；在那之前 `tok` 是估算）
+
+| 字段         | 含义                   | 示例值 |
+| ------------ | ---------------------- | ------ |
+| `inTok`      | 该 try 的输入 token 数 | `306`  |
+| `outTok`     | 输出 token 数          | `188`  |
+| `cacheRead`  | 缓存读取 token 数      | `280896` |
+| `cacheWrite` | 缓存写入 token 数      | `0`（为 0 不显示） |
+
+### 路由与客户端
+
+| 字段     | 含义                                   | 示例值 |
+| -------- | -------------------------------------- | ------ |
+| `group`  | 命中的路由分组名，模型解析到分组时才有 | `my-group` |
+| `rule`   | 分组内命中的规则序号，从 1 数          | `3`    |
+| `client` | 发请求的客户端（IP 或名字）            | `claude-code` |
+
+### 占位
+
+| 字段          | 含义                                   | 示例值 |
+| ------------- | -------------------------------------- | ------ |
+| `placeholder` | 会话还没有请求时的问候行（模板见上文） | `magpie · 1d 188M Tokens $2.4 / 7d …` |
+
+## 行的样式
+
+字段的顺序和每个字段的装扮都是你的，在 `config.toml` 里。不写进 `order` 的字段永不显示（这就是隐藏一个字段的方式）：
 
 ```toml
 [style]
-# phase, kind, provider, model, bytes, tok, attempt, fallback, ttft, tps,
-# total, error
 order = ["provider", "model", "bytes", "tok", "ttft", "tps", "total"]
 
 [style.bytes]
@@ -65,70 +126,43 @@ prefix = "  "
 suffix = ""
 ```
 
-`prefix` and `suffix` wrap a field's value whenever the field is shown at all — an estimate still 0, a retry that hasn't happened, or an empty error show neither. The values are bare: every word and unit (`tok`, `tok/s`, `attempt`, `error:`) is part of a prefix or suffix, so a field can read any way you like. Missing keys keep the shipped look — a key given alone keeps its sibling's default (`[style.tok] prefix = " ~ "` alone leaves `suffix = " tok"`). The shipped defaults, as TOML:
+`prefix` 和 `suffix` 只在字段确实显示时才包住值——估算还是 0、没发生重试、没有错误，前后缀都不出现。值是裸的：每个词和单位（`tok`、`tok/s`、`attempt`、`error:`）都在前后缀里，所以一个字段想怎么读都行。缺的键保持出厂样式——只写一半的表保留另一半的默认（`[style.tok] prefix = " ~ "` 单写时 `suffix = " tok"` 不变）。
 
-```toml
-[style]
-order = ["phase", "kind", "provider", "model", "bytes", "tok", "attempt", "fallback", "ttft", "tps", "total", "error"]
+样式随 daemon（重）连接时和其余配置一起读取——`magpie-status restart` 立即生效。渲染路径本身从不读 config.toml。
 
-[style.kind]     # shown only when the gateway names the request's purpose
-prefix = " ("
-suffix = ")"
-[style.provider]
-prefix = ": "
-[style.model]
-prefix = "/"
-[style.bytes]
-prefix = " 󰳿 "
-[style.tok]
-prefix = " ≈ "
-[style.attempt]
-prefix = " · "
-[style.fallback]
-prefix = " · "
-[style.ttft]
-prefix = " 󰉑 "
-[style.tps]
-prefix = " 󰓅 "
-[style.total]
-prefix = " 󰎄 "
-[style.error]
-prefix = " · "
-```
+## fields：每个字段一个状态项
 
-The style is read with the rest of the config, so a change lands on the daemon's next (re)connect — `magpie-status restart` applies it at once. The render path itself never reads config.toml.
-
-## Fields as their own items
-
-`magpie-status fields <field,field,…>` reads the same line narrowed to those fields: their **bare values**, single-space joined, no dressing — for a status line (ccline) that lays each field out as its own item, colored and worded its own way. The whole dressed line comes from the bare command (no argument) as before; the same stdin, the same daemon, one socket read either way.
+`magpie-status fields <字段,字段,…>` 读同一行、只取那些字段：**裸值**、单空格连接、不带装扮——给把每个字段摆成自己的状态项、单独配色和措辞的状态栏（ccline）。整行装扮版来自裸命令（无参数），stdin 和 daemon 都一样。
 
 ```sh
-magpie-status fields phase,provider,model   # responding sensenova glm-4.7
-magpie-status fields placeholder            # magpie · 1d 188M Tokens $2.4 / 7d …
+magpie-status fields phase,provider,model   # responding anthropic claude-opus-5-5
+magpie-status fields placeholder           # magpie · 1d 188M Tokens $2.4 / 7d …
 ```
 
-- a field that isn't showing (an estimate still 0, no retry, no error) is dropped from the join, not zeroed — an item goes empty rather than wrong;
-- `placeholder` in the list is the session's greeting: with no request yet it is the whole answer (the same template the bare command would head the line with), and once the session has a line it reads as nothing;
-- an unknown name is dropped; every field the line has is available — `phase, kind, provider, model, bytes, tok, attempt, fallback, ttft, tps, total, error, placeholder`, and the feed's wider ones: `account` (the account or key that answered, the usage ledger's word for it — `seventh7266`), `seatUser` (a provider seat's real sign-in, where its account name is only a label), `wire` (the model id it went out under, when another than the asked one), `upstream` (the provider an aggregator said answered behind it), `effort` and `tier` (the reasoning level and service tier it went at), `restWhy`/`restUntil` (why the try before this one failed and rests, when the next is the story of a fallback), `inTok`/`outTok`/`cacheRead`/`cacheWrite` (the counted tokens of the try that answered, once done — `tok` is the running estimate until then), `group` (the routing group's name), `rule` (the rule that decided it), and `client` (the client that asked);
+- 不显示的字段从连接里丢弃，不是补零——状态项宁可空白也不出错；
+- 列表里的 `placeholder` 是会话的问候：还没有请求时它就是整个答案（裸命令会给的同一个模板），有行之后读作空；
+- 不认识的名字被丢弃；上面[字段清单](#字段清单)里的全部字段都可用。
 
-A selection may instead be a **template** — `{provider}/{model}` — with each `{field}` the field's bare value and every other character as written:
+选择也可以是一个**模板**——`{provider}/{model}`——每个 `{field}` 是该字段的裸值，其余字符原样输出：
 
 ```sh
-magpie-status fields '{provider}/{model}'           # sensenova/glm-4.7
-magpie-status fields '{phase}: {provider}/{model}'  # responding: sensenova/glm-4.7
+magpie-status fields '{provider}/{model}'           # anthropic/claude-opus-5-5
+magpie-status fields '{phase}: {provider}/{model}'  # responding: anthropic/claude-opus-5-5
+magpie-status fields '{provider}/{model} ({account})'  # anthropic/claude-opus-5-5 (seat-two)
 ```
 
-- a field that isn't showing makes its variable empty — the words around it stay, so `{provider}/{model}` with no model reads `sensenova/`;
-- an unknown name stays written (`{nope}` visibly wrong), and `{placeholder}` is the greeting — answered whole when the session has no line, empty once it has one;
-- an unterminated `{` is literal to the end.
+- 不显示的字段其变量为空——周围的文字保留，所以没有 model 时 `{provider}/{model}` 读作 `anthropic/`；
+- 不认识的名字原样保留（`{nope}` 明显是错的）；`{placeholder}` 是问候——会话没有行时整个应答，有了就为空；
+- 未闭合的 `{` 到行尾都是字面文字；
+- 网关自己的数字（`{1d}`……`{90d}`、`{placeholder}`）在有行时也能用，来自问候同一个读取。
 
-A ccline config gives each item its own color by pointing several `cmd` metrics at the one command, each with its own `fields` argument (their cache entries are keyed by the whole command, so they never share); `icon` and the item's wording replace the prefix/suffix the dressed line would carry. Give each `cache_s = 0` to keep the reading live.
+ccline 配置让多个 `cmd` 指标指向同一个命令、各带各的 `fields` 参数，就给每个状态项自己的颜色（缓存按整条命令字符串区分，互不共享）；`icon` 和措辞取代装扮版的前后缀。给每个指标 `cache_s = 0` 保持实时。
 
-## Subagent lines
+## 子代理行
 
-Claude Code draws a line under each running background agent (`subagentStatusLine`), and the one command serves those too. The daemon keeps one line per subagent beside the session's own: a subagent's line follows only that subagent's requests, never its lead's, and the session's line follows only the conversation's own turns. ccline hands each task's line its own task alone on stdin and keeps its output under that task's cache entry, so several running subagents never show each other's reading. Give the subagent `cmd` `cache_s = 0` (the ccline default is 10 s) to keep it live.
+Claude Code 在每个运行中的后台代理下面画一行（`subagentStatusLine`），同一条命令也服务它们。daemon 在会话自己的行旁边给每个子代理存一行：子代理的行只跟随子代理自己的请求，主会话的行只跟随对话本身的回合。ccline 给每个任务的行单独传它的任务、各存各的缓存，多个运行中的子代理互不串行。给子代理的 `cmd` `cache_s = 0`（ccline 默认 10 s）保持实时。
 
-A subagent line takes its own style, `[subagent]`, with the same `order` / prefix / suffix shape as `[style]` — a field left out never shows:
+子代理行用独立的样式表 `[subagent]`，和 `[style]` 一样的 order / prefix / suffix 形状——不写进 order 的字段不显示：
 
 ```toml
 [subagent]
@@ -140,59 +174,65 @@ prefix = " 󰳿 "
 prefix = " ≈ "
 ```
 
-That is also the shipped subagent look: fewer fields than the session's line, since the task row already tells the model and its elapsed time. There is no placeholder on a subagent line — before its first request it shows nothing and Claude Code keeps its own row text; a finished request stays until the subagent's next one.
+这也是出厂的子代理样式：字段比会话行少，任务行自己会报模型和耗时。子代理行没有 placeholder——它的第一个请求来之前什么都不显示，Claude Code 保留自己的行文字；已完成的请求保留到子代理的下一个请求。
 
-## Setup
+## 安装
 
 ```sh
 cargo build --release
 cp target/release/magpie-status ~/bin/
 
 mkdir -p ~/.config/magpie-status
-# config.toml: base_url = the gateway, key = a read-only gateway key
+# config.toml: base_url = 网关地址，key = 一个只读网关 key
 cp config.example.toml ~/.config/magpie-status/config.toml
 $EDITOR ~/.config/magpie-status/config.toml
 
-magpie-status ensure    # start the daemon
+magpie-status ensure    # 启动 daemon
 ```
 
-ccline's config (`~/.claude/ccline/config.toml`) keeps the `cmd` metric as it was — the bare command reads stdin and prints the line, like the bash script before it. The same command is the `subagent` line's `cmd`; with `subagentStatusLine` pointed at ccline, each running subagent gets its own line. A line stays after its request ends; a dead daemon is told by the failed socket connect, so a dead one leaves a blank item and a live one keeps the last state.
+feed 是只读 key 的地盘：这个 key 花不了钱、够不到模型。ccline 配置（`~/.claude/ccline/config.toml`）里的 `cmd` 指标照旧——裸命令读 stdin、打印行。同一命令也是 `subagent` 行的 `cmd`；`subagentStatusLine` 指向 ccline 时，每个运行中的子代理有自己的行。
 
-A line lives only in the daemon's memory, so a daemon restart (an upgrade, a crash, a reboot) loses every session's `done`/`dropped` line at once: each window reads `placeholder` until that session sends its next request. The snapshot that a reconnect takes names only the requests going at that moment, so it cannot bring a finished line back — that is by design, and no line is written to disk to survive the restart.
+行只活在 daemon 的内存里，所以 daemon 重启（升级、崩溃、重启机器）会丢掉所有会话的 `done`/`dropped` 行：每个窗口读 `placeholder`，直到那个会话发出下一个请求。重连时拿的 snapshot 只说此刻在跑的请求，所以找不回已完成的行——这是设计，没有任何行写盘去活过重启。
 
-## Platforms
+## 平台
 
-Linux x86_64/aarch64 (musl primary, gnu fallback) and macOS 13+ (arm64 and x86_64). Builds for every target:
+Linux x86_64/aarch64（musl 为主，gnu 兜底）和 macOS 13+（arm64 与 x86_64）：
+
+|       | 端点                                            | 单实例门 |
+| ----- | ----------------------------------------------- | -------- |
+| Linux | 抽象名 `\0magpie-status-<uid>`——无文件无路径    | 抽象 `bind` 本身（原子，随进程消失） |
+| macOS | 用户私有 `$TMPDIR` 里的 socket 文件（0600），空 | 兄弟 lock 文件上的 `flock`（随进程消失），然后 bind |
+
+macOS 上被 SIGKILL 的 daemon 会在 `$TMPDIR` 留一个空 socket 文件；下一个 daemon 拿到 flock 后替换它，`$TMPDIR` 系统自清。
+
+全目标构建：
 
 ```sh
-cargo build --release                                        # host
+cargo build --release                                        # 本机
 cargo zigbuild --release --locked --target x86_64-unknown-linux-musl
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo zigbuild --release --locked --target aarch64-apple-darwin
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo zigbuild --release --locked --target x86_64-apple-darwin
 ```
 
-`.github/workflows/release.yml` builds, tests and publishes all of them per target.
+`.github/workflows/release.yml` 按目标构建、测试并发布全部产物。
 
-## Commands
+## 命令
 
 ```sh
 cargo test && cargo clippy --all-targets && cargo build --release
 ```
 
 ```text
-(none)    the status line's read: the session's line, from the daemon
-daemon    run the SSE feed in the foreground (dev)
-ensure    start the daemon if it isn't running (the watchdog's path)
-stop      stop the running daemon (the socket name going is the verdict)
-restart   stop it and start a fresh one
-status    report whether the daemon is running, and its recent log
-version   print the version
+(无参数)   状态栏的读取：本会话的行，来自 daemon
+fields     同一读取，只取命名的字段：裸值单空格连接，或模板
+daemon     前台跑 SSE feed（开发用）
+ensure     daemon 没在跑就启动（看门狗的路径）
+stop       停掉在跑的 daemon
+restart    停掉并拉起一个新的
+status     报告 daemon 是否在跑，和它最近的日志
+version    打印版本
 ```
 
-## Debugging
+## 调试
 
-The daemon logs JSONL to stderr and keeps the last 200 lines in memory. `daemon` in the foreground prints them to the terminal; `status` asks a running daemon for its ring and prints it. There is no log file to find or rotate. `status` also names the pid, read from the daemon over the same socket — a connect is the liveness probe, since the socket name exists only while its process does.
-
-## Architecture
-
-One daemon, one loop plus one socket thread: snapshot (cursor + the going routes) → open the SSE stream → each event updates the session map in memory → on end, back off and reconnect; a 409 (the gateway restarted, the epoch changed) means: snapshot again. Config is re-read every cycle — a rotated key never needs a restart. The socket thread answers `S <session>` (the line), `P` (the pid), `L` (the log ring) and `Q` (exit), only to this uid's processes. No signal handler: SIGTERM kills the process, the kernel frees the socket name, a restart re-attaches from a fresh snapshot (progress is never replayed by design). The only voluntary exit is a config that fails to load: a typo'd key is an operator error to surface loudly.
+daemon 把 JSONL 日志写到 stderr 并在内存里保留最近 200 行。前台 `daemon` 直接打印到终端；`status` 向运行中的 daemon 要它的环并打印。没有日志文件要找、要轮转。`status` 也报 pid，从 daemon 经同一 socket 读到——connect 就是存活探针，因为 socket 名只在进程活着时存在。

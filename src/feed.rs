@@ -255,8 +255,8 @@ mod tests {
         for (phase, ms, bytes) in helper {
             let mut h = route(phase, "s1");
             h.id = "helper".into();
-            h.provider = "workbuddy".into();
-            h.model = "deepseek-v4.1-flash".into();
+            h.provider = "anthropic".into();
+            h.model = "claude-opus-5-5".into();
             h.ms = ms;
             h.bytes = bytes;
             track(&mut sessions, &h);
@@ -278,12 +278,12 @@ mod tests {
         // the route is on the line now, so its retry's connecting line shows
         let mut a = route("attempt", "s1");
         a.attempt = 2;
-        a.provider = "trae-cn".into();
-        a.model = "deepseek".into();
+        a.provider = "anthropic".into();
+        a.model = "claude-opus-5-5".into();
         track(&mut sessions, &a);
         assert_eq!(
             line(&sessions, "s1"),
-            format!("attempt: trae-cn/deepseek {ICON_BYTES} 0 B · attempt 2")
+            format!("attempt: anthropic/claude-opus-5-5 {ICON_BYTES} 0 B · attempt 2")
         );
     }
 

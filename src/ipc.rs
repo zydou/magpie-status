@@ -367,7 +367,7 @@ fn parse_template(clause: &str) -> Option<&str> {
 /// A template's text: each `{field}` the field's bare value, and every
 /// other character as written. A field that isn't showing makes its
 /// variable empty (the words around it stay), so `{provider}/{model}`
-/// with no model reads `sensenova/`; an unknown name stays written,
+/// with no model reads `anthropic/`; an unknown name stays written,
 /// `{nope}` visibly wrong. The usage windows ({1d} … {90d}) and
 /// `{placeholder}` are the gateway's own numbers, not the route's:
 /// they are left for `fill_usage`, beside this function.

@@ -12,11 +12,11 @@
 //!
 //! ```text
 //! started 󰳿 0 B
-//! attempt: sensenova/glm-5.3 󰳿 0 B
-//! responding: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok  1.9s 󰓅 162 tok/s
-//! attempt_done: trae-cn/deepseek 󰳿 21.5 KB ≈ 480 tok · attempt 2 · fallback  0.8s 󰓅 152 tok/s  2.8s · error: quota used up
-//! done: sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok  1.9s 󰓅 162 tok/s  3.4s
-//! done (compact): sensenova/glm-5.3 󰳿 12.1 KB ≈ 234 tok  1.9s 󰓅 162 tok/s  3.4s
+//! attempt: anthropic/claude-opus-5-5 󰳿 0 B
+//! responding: anthropic/claude-opus-5-5 󰳿 12.1 KB ≈ 234 tok  1.9s 󰓅 162 tok/s
+//! attempt_done: anthropic/claude-opus-5-5 󰳿 21.5 KB ≈ 480 tok · attempt 2 · fallback  0.8s 󰓅 152 tok/s  2.8s · error: quota used up
+//! done: anthropic/claude-opus-5-5 󰳿 12.1 KB ≈ 234 tok  1.9s 󰓅 162 tok/s  3.4s
+//! done (compact): anthropic/claude-opus-5-5 󰳿 12.1 KB ≈ 234 tok  1.9s 󰓅 162 tok/s  3.4s
 //! ```
 //!
 //! Both the order of the fields and each field's dressing — the text
@@ -637,19 +637,22 @@ mod tests {
     #[test]
     fn provider_and_model_are_named() {
         let mut r = route("attempt");
-        r.provider = "sensenova".into();
-        r.model = "glm-5.3".into();
+        r.provider = "anthropic".into();
+        r.model = "claude-opus-5-5".into();
         assert_eq!(
             line(&r, 0),
-            format!("attempt: sensenova/glm-5.3 {ICON_BYTES} 0 B")
+            format!("attempt: anthropic/claude-opus-5-5 {ICON_BYTES} 0 B")
         );
         // each stands alone: a missing one shows neither its own text nor
         // its dressing
         r.model.clear();
-        assert_eq!(line(&r, 0), format!("attempt: sensenova {ICON_BYTES} 0 B"));
+        assert_eq!(line(&r, 0), format!("attempt: anthropic {ICON_BYTES} 0 B"));
         r.provider.clear();
-        r.model = "glm-5.3".into();
-        assert_eq!(line(&r, 0), format!("attempt/glm-5.3 {ICON_BYTES} 0 B"));
+        r.model = "claude-opus-5-5".into();
+        assert_eq!(
+            line(&r, 0),
+            format!("attempt/claude-opus-5-5 {ICON_BYTES} 0 B")
+        );
     }
 
     #[test]
@@ -675,8 +678,8 @@ mod tests {
     #[test]
     fn the_done_line_keeps_its_totals() {
         let mut r = route("done");
-        r.provider = "workbuddy".into();
-        r.model = "deepseek-v4.1-flash".into();
+        r.provider = "anthropic".into();
+        r.model = "claude-opus-5-5".into();
         r.bytes = 49_459;
         r.est_tok = 658;
         r.ttft_ms = 2685;
@@ -684,7 +687,7 @@ mod tests {
         assert_eq!(
             line(&r, 0),
             format!(
-                "done: workbuddy/deepseek-v4.1-flash {ICON_BYTES} 48.3 KB ≈ 658 tok \
+                "done: anthropic/claude-opus-5-5 {ICON_BYTES} 48.3 KB ≈ 658 tok \
                  {ICON_TTFT} 2.7s {ICON_TPS} 162 tok/s {ICON_TOTAL} 6.8s"
             )
         );
@@ -695,13 +698,13 @@ mod tests {
         // a non-streamed request: no ttft, no token estimate, no rate —
         // the byte count and the total time are what the gateway knows
         let mut r = route("done");
-        r.provider = "workbuddy".into();
-        r.model = "deepseek-v4.1-flash".into();
+        r.provider = "anthropic".into();
+        r.model = "claude-opus-5-5".into();
         r.bytes = 1252;
         r.ms = 2490;
         assert_eq!(
             line(&r, 0),
-            format!("done: workbuddy/deepseek-v4.1-flash {ICON_BYTES} 1.2 KB {ICON_TOTAL} 2.5s")
+            format!("done: anthropic/claude-opus-5-5 {ICON_BYTES} 1.2 KB {ICON_TOTAL} 2.5s")
         );
     }
 
@@ -979,7 +982,7 @@ mod tests {
         // the feed's own bytes for a live `responding` event: `ms` absent,
         // `time` and `contentAt` telling how long it has been streaming
         let text = r#"{"id":"mx8bzh1q","time":"2026-12-04T08:10:58.100835579Z",
-            "agent":"claude","provider":"trae-cn","model":"deepseek-v4.1-flash",
+            "agent":"claude","provider":"anthropic","model":"claude-opus-5-5",
             "attempt":1,"fallback":false,"phase":"responding","ttft_ms":2879,
             "session":"s1","bytes":6155,"contentAt":1796371862454,"estTok":174}"#;
         let r: Route = serde_json::from_str(text).unwrap();
@@ -988,7 +991,7 @@ mod tests {
         assert_eq!(
             r.line(0, &Style::default()),
             format!(
-                "responding: trae-cn/deepseek-v4.1-flash {ICON_BYTES} 6 KB ≈ 174 tok \
+                "responding: anthropic/claude-opus-5-5 {ICON_BYTES} 6 KB ≈ 174 tok \
                  {ICON_TTFT} 2.9s {ICON_TPS} 118 tok/s"
             )
         );
@@ -1001,16 +1004,16 @@ mod tests {
         // word, the try's actuals, and the counted tokens of the try
         // that answered
         let text = r#"{"id":"mx8bzh1q","time":"2026-12-06T04:49:31Z","agent":"claude",
-            "provider":"sensenova","model":"glm-5.3","providerKeyName":"seventh7266",
+            "provider":"anthropic","model":"claude-opus-5-5","providerKeyName":"seat-two",
             "seatKind":"key","effort":"max","tier":"default",
             "restWhy":"failQuota","restUntil":"2026-12-06T05:23:29Z",
             "inTok":306,"outTok":188,"cacheRead":280896,"cacheWrite":0,
             "attempt":2,"fallback":true,"phase":"done","ms":7786,"ttft_ms":5850,
-            "session":"s1","group":"Sense-Deep","rule":3,"client":"claude",
-            "wire":"glm-5.3-1017","upstream":"siliconflow","bytes":6155,"estTok":174}"#;
+            "session":"s1","group":"my-group","rule":3,"client":"claude",
+            "wire":"claude-opus-5-5-1017","upstream":"vendor-x","bytes":6155,"estTok":174}"#;
         let r: Route = serde_json::from_str(text).unwrap();
         let v = |f: Field| r.value(f, 0);
-        assert_eq!(v(Field::Account).as_deref(), Some("seventh7266"));
+        assert_eq!(v(Field::Account).as_deref(), Some("seat-two"));
         assert_eq!(v(Field::SeatUser), None); // a key seat: no sign-in
         assert_eq!(v(Field::Effort).as_deref(), Some("max"));
         assert_eq!(v(Field::Tier).as_deref(), Some("default"));
@@ -1020,9 +1023,9 @@ mod tests {
         assert_eq!(v(Field::OutTok).as_deref(), Some("188"));
         assert_eq!(v(Field::CacheRead).as_deref(), Some("280896"));
         assert_eq!(v(Field::CacheWrite), None); // 0: not counted, not shown
-        assert_eq!(v(Field::Wire).as_deref(), Some("glm-5.3-1017"));
-        assert_eq!(v(Field::Upstream).as_deref(), Some("siliconflow"));
-        assert_eq!(v(Field::Group).as_deref(), Some("Sense-Deep"));
+        assert_eq!(v(Field::Wire).as_deref(), Some("claude-opus-5-5-1017"));
+        assert_eq!(v(Field::Upstream).as_deref(), Some("vendor-x"));
+        assert_eq!(v(Field::Group).as_deref(), Some("my-group"));
         assert_eq!(v(Field::Rule).as_deref(), Some("3"));
         assert_eq!(v(Field::Client).as_deref(), Some("claude"));
         // a selection words the pair as one id with the account beside:
@@ -1036,9 +1039,9 @@ mod tests {
                 v(Field::Effort)
             ],
             [
-                Some("sensenova".into()),
-                Some("glm-5.3".into()),
-                Some("seventh7266".into()),
+                Some("anthropic".into()),
+                Some("claude-opus-5-5".into()),
+                Some("seat-two".into()),
                 Some("max".into())
             ]
         );
