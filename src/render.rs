@@ -400,15 +400,22 @@ fn fmt_bytes(n: i64) -> String {
     if n < 1024 {
         return format!("{n} B");
     }
-    let (tenths, unit) = if n < 1024 * 1024 {
-        ((n * 10 + 512) / 1024, "KB")
-    } else {
-        ((n * 10 + 1024 * 512) / (1024 * 1024), "MB")
-    };
-    if tenths % 10 == 0 {
-        format!("{} {unit}", tenths / 10)
-    } else {
-        format!("{}.{} {unit}", tenths / 10, tenths % 10)
+    // KB reads to one decimal, MB to two: an item's worth is the same,
+    // and the pair's trailing zeros are dropped either way
+    if n < 1024 * 1024 {
+        let tenths = (n * 10 + 512) / 1024;
+        return if tenths % 10 == 0 {
+            format!("{} KB", tenths / 10)
+        } else {
+            format!("{}.{} KB", tenths / 10, tenths % 10)
+        };
+    }
+    let hundredths = (n * 100 + 1024 * 512) / (1024 * 1024);
+    let whole = hundredths / 100;
+    match hundredths % 100 {
+        0 => format!("{whole} MB"),
+        d if d % 10 == 0 => format!("{whole}.{} MB", d / 10),
+        d => format!("{whole}.{d:02} MB"),
     }
 }
 
@@ -698,12 +705,15 @@ mod tests {
         assert_eq!(fmt_bytes(0), "0 B");
         assert_eq!(fmt_bytes(123), "123 B");
         assert_eq!(fmt_bytes(1023), "1023 B");
+        // KB keeps one decimal, MB reads to two, trailing zeros dropped
         assert_eq!(fmt_bytes(1024), "1 KB");
         assert_eq!(fmt_bytes(1536), "1.5 KB");
         assert_eq!(fmt_bytes(13452), "13.1 KB");
         assert_eq!(fmt_bytes(1024 * 1024 - 1), "1024 KB");
         assert_eq!(fmt_bytes(1024 * 1024), "1 MB");
-        assert_eq!(fmt_bytes(2_300_000), "2.2 MB");
+        assert_eq!(fmt_bytes(2_300_000), "2.19 MB");
+        assert_eq!(fmt_bytes(2 * 1024 * 1024 + 51 * 1024), "2.05 MB");
+        assert_eq!(fmt_bytes(10 * 1024 * 1024), "10 MB");
         // never GB: a big count stays in MB
         assert_eq!(fmt_bytes(3 * 1024 * 1024 * 1024), "3072 MB");
     }
