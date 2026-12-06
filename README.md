@@ -9,7 +9,42 @@ magpie 网关的路由状态，实时显示在状态栏上——一个 Rust 二�
 
 ## 这一行显示什么
 
-行是网关自己的 phase 原文，加上补丁版 feed 携带的细节：
+行显示什么由 `config.toml` 里你的配置决定：`[style] order` 挑字段和顺序，`[style.<字段>] prefix`/`suffix` 装扮每个字段的值。不写进 `order` 的字段永不显示（这就是隐藏一个字段的方式）；`prefix`/`suffix` 只在字段确实显示时才包住值——估算还是 0、没发生重试、没有错误，前后缀都不出现。值是裸的：每个词和单位（`tok`、`tok/s`、`attempt`、`error:`）都在前后缀里，所以一个字段想怎么读都行。缺的键保持出厂样式——只写一半的表保留另一半的默认（`[style.tok] prefix = " ~ "` 单写时 `suffix = " tok"` 不变）。
+
+同一个请求，几种配置对应的样子：
+
+**出厂配置**（完整的字段表和图标）：
+
+```toml
+[style]
+order = ["phase", "kind", "provider", "model", "bytes", "tok", "attempt", "fallback", "ttft", "tps", "total", "error"]
+
+[style.kind]     # 请求的用途在网关知道时才有
+prefix = " ("
+suffix = ")"
+[style.provider]
+prefix = ": "
+[style.model]
+prefix = "/"
+[style.bytes]
+prefix = " 󰳿 "
+[style.tok]
+prefix = " ≈ "
+suffix = " tok"
+[style.attempt]
+prefix = " · "
+[style.fallback]
+prefix = " · "
+[style.ttft]
+prefix = " 󰉑 "
+[style.tps]
+prefix = " 󰓅 "
+suffix = " tok/s"
+[style.total]
+prefix = " 󰎄 "
+[style.error]
+prefix = " · "
+```
 
 ```text
 started 󰳿 0 B
@@ -21,15 +56,63 @@ done (compact): anthropic/claude-opus-5-5 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s �
 dropped: anthropic/claude-opus-5-5 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 tok/s 󰎄 3.4s
 ```
 
-- 字节数恒显示，`󰳿` 引导；网关学到该 provider/model 的速率后 token 估算值随行显示（原始数字，`2300 tok`，绝不写 `2.3k`）；
+**只看核心数字**（去掉 provider/model，图标换成普通单位）：
+
+```toml
+[style]
+order = ["phase", "bytes", "tok", "ttft", "tps", "total"]
+
+[style.bytes]
+prefix = " "
+suffix = ""
+[style.tok]
+prefix = " ≈ "
+suffix = " tok"
+[style.ttft]
+prefix = "  "
+suffix = ""
+[style.tps]
+prefix = " @ "
+suffix = " tok/s"
+[style.total]
+prefix = "  "
+suffix = ""
+```
+
+```text
+responding 12.1 KB ≈ 234 tok 1.9s @ 162 tok/s 3.4s
+```
+
+**极简**（只留 phase 和字节数，状态栏自己配色和措辞——或者干脆用 `fields` 把每个字段摆成自己的状态项，见[下文](#fields每个字段一个状态项)）：
+
+```toml
+[style]
+order = ["phase", "bytes"]
+
+[style.bytes]
+prefix = " "
+suffix = ""
+```
+
+```text
+responding 12.1 KB
+```
+
+子代理行用同样形状的 `[subagent]` 表单独配置，见[子代理行](#子代理行)。
+
+字段本身的语义，无论怎么摆：
+
+- phase 是网关自己的原文（`started`/`attempt`/`responding`/`attempt_done`/`done`/`dropped`），不翻译；
+- 字节数恒显示；网关学到该 provider/model 的速率后 token 估算值随行显示（原始数字，`2300 tok`，绝不写 `2.3k`）；
 - `attempt`/`fallback` 只在发生过重试后出现；
 - `󰉑` 是首内容字节耗时，`󰓅` 是生成速率（估算值除以总时长减 ttft）——只有流式回复有这两个数，回复还在流时显示运行中的速率（时长取内容最后到达时刻，因为网关在 `done` 前不报总时长）；
 - `󰎄` 是请求（或已结束的 try）的墙钟时长；非流式请求只有字节数和总时长；
-- 请求的用途在网关知道时用括号标注（`compact`、`agent_summary+inferred`……）；
 - `error` 是最后一次 try 的错误文本，超过 `error_max_chars` 字符时截断（0 = 全文保留）；
 - 已完成的请求保留其行（`done`/`dropped`），直到该会话的下一个请求替换它；
 - 会话还没有请求时——或 daemon 重启丢了它的行——读 `placeholder`：一个模板，**每个新会话只从网关读一次**（从不轮询），配置在 `[style.placeholder] template`。变量 `{1d}`、`{7d}`、`{30d}`、`{60d}`、`{90d}` 是这些天内的 token 与花费，来自**一次** `GET /v1/magpie/usage?period=last:2160h`（90 天，按天分桶）。token 是 `input + output + cache_read`，百万级一位小数、过十亿两位小数；花费一位小数。尾零去掉：`$236.0` 读作 `$236`，`36.0M` 读作 `36M`。日志短于窗口时按已有天数求和。` · ` 之间有变量未应答的整段丢弃，所以网关不可达时只剩模板里的字面文字；`template = ""` 什么都不显示；无变量的模板（`idle`）按原文显示、不产生任何读取；
 - 只有显示过回复或失败过的请求才上状态行：安静的非流式成功（Claude Code 的标题辅助调用）永远不碰这一行，上一个真实回复的总量因此保得住。同一条规则意味着真实请求的 `started`/`attempt` 阶段只在首个内容出现后才显示（feed 在那之前分不出两者）。
+
+样式随 daemon（重）连接时和其余配置一起读取——`magpie-status restart` 立即生效。渲染路径本身从不读 config.toml。
 
 本工具面向打了补丁的网关（[cli-tools/magpie](https://github.com/zydou/cli-tools/tree/main/magpie)）：那里的 route-events feed 会说出每条路由的 session、它所属的 Claude Code 子代理、try 的错误文本，并在回复流式进行时以 `route_progress` 事件给出运行中的字节数 / token 估算值，还携带座位身份和 try 的实际参数（账号、effort、精确 token 计数等，见[字段清单](#字段清单)）。对未打补丁的网关没有回退——它不说 session，映射表就一直是空的，状态项就一直空白。这是两个版本不匹配时最诚实的答案。
 
@@ -104,31 +187,6 @@ dropped: anthropic/claude-opus-5-5 󰳿 12.1 KB ≈ 234 tok 󰉑 1.9s 󰓅 162 t
 | 字段          | 含义                                   | 示例值 |
 | ------------- | -------------------------------------- | ------ |
 | `placeholder` | 会话还没有请求时的问候行（模板见上文） | `magpie · 1d 188M Tokens $2.4 / 7d …` |
-
-## 行的样式
-
-字段的顺序和每个字段的装扮都是你的，在 `config.toml` 里。不写进 `order` 的字段永不显示（这就是隐藏一个字段的方式）：
-
-```toml
-[style]
-order = ["provider", "model", "bytes", "tok", "ttft", "tps", "total"]
-
-[style.bytes]
-prefix = ""
-suffix = ""
-
-[style.tok]
-prefix = " ~ "
-suffix = " tok"
-
-[style.ttft]
-prefix = "  "
-suffix = ""
-```
-
-`prefix` 和 `suffix` 只在字段确实显示时才包住值——估算还是 0、没发生重试、没有错误，前后缀都不出现。值是裸的：每个词和单位（`tok`、`tok/s`、`attempt`、`error:`）都在前后缀里，所以一个字段想怎么读都行。缺的键保持出厂样式——只写一半的表保留另一半的默认（`[style.tok] prefix = " ~ "` 单写时 `suffix = " tok"` 不变）。
-
-样式随 daemon（重）连接时和其余配置一起读取——`magpie-status restart` 立即生效。渲染路径本身从不读 config.toml。
 
 ## fields：每个字段一个状态项
 
@@ -223,7 +281,8 @@ cargo test && cargo clippy --all-targets && cargo build --release
 ```
 
 ```text
-(无参数)   状态栏的读取：本会话的行，来自 daemon
+(无参数)   状态栏的读取：本会话装扮好的整行（order/prefix/suffix 版），来自 daemon；
+           stdin 没有会话 id 时什么都不输出
 fields     同一读取，只取命名的字段：裸值单空格连接，或模板
 daemon     前台跑 SSE feed（开发用）
 ensure     daemon 没在跑就启动（看门狗的路径）
