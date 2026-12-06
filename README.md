@@ -109,7 +109,7 @@ magpie-status fields placeholder            # magpie · 1d 188M Tokens $2.4 / 7d
 
 - a field that isn't showing (an estimate still 0, no retry, no error) is dropped from the join, not zeroed — an item goes empty rather than wrong;
 - `placeholder` in the list is the session's greeting: with no request yet it is the whole answer (the same template the bare command would head the line with), and once the session has a line it reads as nothing;
-- an unknown name is dropped; every field the line has is available — `phase, kind, provider, model, bytes, tok, attempt, fallback, ttft, tps, total, error, placeholder`.
+- an unknown name is dropped; every field the line has is available — `phase, kind, provider, model, bytes, tok, attempt, fallback, ttft, tps, total, error, placeholder`, and the feed's wider ones: `account` (the account or key that answered, the usage ledger's word for it — `seventh7266`), `seatUser` (a provider seat's real sign-in, where its account name is only a label), `wire` (the model id it went out under, when another than the asked one), `upstream` (the provider an aggregator said answered behind it), `effort` and `tier` (the reasoning level and service tier it went at), `restWhy`/`restUntil` (why the try before this one failed and rests, when the next is the story of a fallback), `inTok`/`outTok`/`cacheRead`/`cacheWrite` (the counted tokens of the try that answered, once done — `tok` is the running estimate until then), `group` (the routing group's name), `rule` (the rule that decided it), and `client` (the client that asked);
 
 A selection may instead be a **template** — `{provider}/{model}` — with each `{field}` the field's bare value and every other character as written:
 

@@ -87,6 +87,40 @@ pub enum Field {
     Tps,
     Total,
     Error,
+    /// The account or key that answered, the ledger's word for it.
+    Account,
+    /// A provider seat's real sign-in, where its account name is only
+    /// a label.
+    SeatUser,
+    /// The model id the request went out under, when another than the
+    /// asked one.
+    Wire,
+    /// The provider an aggregator said answered behind it.
+    Upstream,
+    /// The reasoning level the try was sent at.
+    Effort,
+    /// The service tier the try went out at.
+    Tier,
+    /// Why the try before this one failed and rests, when the next is
+    /// a fallback's story.
+    RestWhy,
+    /// When that try is back.
+    RestUntil,
+    /// The counted input tokens of the try that answered, once done
+    /// (tok is the running estimate until then).
+    InTok,
+    /// Its counted output tokens.
+    OutTok,
+    /// Its counted cache-read tokens.
+    CacheRead,
+    /// Its counted cache-write tokens.
+    CacheWrite,
+    /// The routing group's name, when the model resolved to a group.
+    Group,
+    /// The rule that decided it, counting from 1.
+    Rule,
+    /// The client that asked.
+    Client,
     Placeholder,
 }
 
@@ -289,6 +323,53 @@ pub struct Route {
     /// The request's start, RFC 3339. With `content_at` it gives the
     /// elapsed time of a reply still streaming.
     pub time: String,
+    /// The account or key that answered, the usage ledger's word for
+    /// it (its providerKeyName); "" for a provider seat with none.
+    #[serde(rename = "providerKeyName")]
+    pub provider_key_name: String,
+    /// The seat's kind: "account", "key" or "provider".
+    #[serde(rename = "seatKind")]
+    pub seat_kind: String,
+    /// A provider seat's real sign-in, where its key name is only a
+    /// label (Codex's own sign-in).
+    #[serde(rename = "seatUser")]
+    pub seat_user: String,
+    /// The model id the request went out to the vendor under, when
+    /// that is another than the asked one (a renamed or mapped model).
+    pub wire: String,
+    /// The provider an aggregator said answered behind it (OpenRouter's
+    /// DeepInfra, Novita …).
+    pub upstream: String,
+    /// The reasoning level the try was sent at, fitted to its model.
+    pub effort: String,
+    /// The service tier the try went out at (fast, ultrafast, default).
+    pub tier: String,
+    /// Why the try before this one failed and rests, when the next is
+    /// the story of a fallback: failQuota, failRate, …
+    #[serde(rename = "restWhy")]
+    pub rest_why: String,
+    /// When that try is back, RFC 3339.
+    #[serde(rename = "restUntil")]
+    pub rest_until: String,
+    /// The counted input tokens of the try that answered, the ledger's
+    /// figure once done (est_tok is the running estimate until then).
+    #[serde(rename = "inTok")]
+    pub in_tok: i64,
+    /// Its counted output tokens.
+    #[serde(rename = "outTok")]
+    pub out_tok: i64,
+    /// Its counted cache-read tokens.
+    #[serde(rename = "cacheRead")]
+    pub cache_read_tok: i64,
+    /// Its counted cache-write tokens.
+    #[serde(rename = "cacheWrite")]
+    pub cache_write_tok: i64,
+    /// The routing group's name, when the model resolved to a group.
+    pub group: String,
+    /// The rule that decided it, counting from 1; 0 for none.
+    pub rule: i64,
+    /// The client that asked (Claude Code, Codex, …).
+    pub client: String,
 }
 
 impl Route {
@@ -313,7 +394,11 @@ impl Route {
                     Field::Tps => text.push_str(&style.tps.wrap(&value)),
                     Field::Total => text.push_str(&style.total.wrap(&value)),
                     Field::Error => text.push_str(&style.error.wrap(&value)),
-                    Field::Placeholder => {}
+                    // the feed's wider fields have no dressing of their
+                    // own: they read as their bare values joined by the
+                    // line's own shape (a `fields` selection), so a
+                    // [style] order naming one shows it undressed
+                    _ => text.push_str(&value),
                 }
             }
         }
@@ -338,6 +423,21 @@ impl Route {
             Field::Tps => self.tok_rate()?.to_string(),
             Field::Total if self.ms > 0 => fmt_secs(self.ms),
             Field::Error if !self.error.is_empty() => truncate(&self.error, error_max_chars),
+            Field::Account if !self.provider_key_name.is_empty() => self.provider_key_name.clone(),
+            Field::SeatUser if !self.seat_user.is_empty() => self.seat_user.clone(),
+            Field::Wire if !self.wire.is_empty() => self.wire.clone(),
+            Field::Upstream if !self.upstream.is_empty() => self.upstream.clone(),
+            Field::Effort if !self.effort.is_empty() => self.effort.clone(),
+            Field::Tier if !self.tier.is_empty() => self.tier.clone(),
+            Field::RestWhy if !self.rest_why.is_empty() => self.rest_why.clone(),
+            Field::RestUntil if !self.rest_until.is_empty() => self.rest_until.clone(),
+            Field::InTok if self.in_tok > 0 => self.in_tok.to_string(),
+            Field::OutTok if self.out_tok > 0 => self.out_tok.to_string(),
+            Field::CacheRead if self.cache_read_tok > 0 => self.cache_read_tok.to_string(),
+            Field::CacheWrite if self.cache_write_tok > 0 => self.cache_write_tok.to_string(),
+            Field::Group if !self.group.is_empty() => self.group.clone(),
+            Field::Rule if self.rule > 0 => self.rule.to_string(),
+            Field::Client if !self.client.is_empty() => self.client.clone(),
             _ => return None,
         })
     }
@@ -891,6 +991,56 @@ mod tests {
                 "responding: trae-cn/deepseek-v4.1-flash {ICON_BYTES} 6 KB ≈ 174 tok \
                  {ICON_TTFT} 2.9s {ICON_TPS} 118 tok/s"
             )
+        );
+    }
+
+    #[test]
+    fn a_done_event_reads_the_seats_account_and_the_try_actuals() {
+        // the feed's own bytes for a finished request after the
+        // account/fallback patch: the seat's account in the ledger's
+        // word, the try's actuals, and the counted tokens of the try
+        // that answered
+        let text = r#"{"id":"mx8bzh1q","time":"2026-12-06T04:49:31Z","agent":"claude",
+            "provider":"sensenova","model":"glm-5.3","providerKeyName":"seventh7266",
+            "seatKind":"key","effort":"max","tier":"default",
+            "restWhy":"failQuota","restUntil":"2026-12-06T05:23:29Z",
+            "inTok":306,"outTok":188,"cacheRead":280896,"cacheWrite":0,
+            "attempt":2,"fallback":true,"phase":"done","ms":7786,"ttft_ms":5850,
+            "session":"s1","group":"Sense-Deep","rule":3,"client":"claude",
+            "wire":"glm-5.3-1017","upstream":"siliconflow","bytes":6155,"estTok":174}"#;
+        let r: Route = serde_json::from_str(text).unwrap();
+        let v = |f: Field| r.value(f, 0);
+        assert_eq!(v(Field::Account).as_deref(), Some("seventh7266"));
+        assert_eq!(v(Field::SeatUser), None); // a key seat: no sign-in
+        assert_eq!(v(Field::Effort).as_deref(), Some("max"));
+        assert_eq!(v(Field::Tier).as_deref(), Some("default"));
+        assert_eq!(v(Field::RestWhy).as_deref(), Some("failQuota"));
+        assert_eq!(v(Field::RestUntil).as_deref(), Some("2026-12-06T05:23:29Z"));
+        assert_eq!(v(Field::InTok).as_deref(), Some("306"));
+        assert_eq!(v(Field::OutTok).as_deref(), Some("188"));
+        assert_eq!(v(Field::CacheRead).as_deref(), Some("280896"));
+        assert_eq!(v(Field::CacheWrite), None); // 0: not counted, not shown
+        assert_eq!(v(Field::Wire).as_deref(), Some("glm-5.3-1017"));
+        assert_eq!(v(Field::Upstream).as_deref(), Some("siliconflow"));
+        assert_eq!(v(Field::Group).as_deref(), Some("Sense-Deep"));
+        assert_eq!(v(Field::Rule).as_deref(), Some("3"));
+        assert_eq!(v(Field::Client).as_deref(), Some("claude"));
+        // a selection words the pair as one id with the account beside:
+        // the fields path answers bare values, so its wording lives in
+        // the caller's template
+        assert_eq!(
+            [
+                v(Field::Provider),
+                v(Field::Model),
+                v(Field::Account),
+                v(Field::Effort)
+            ],
+            [
+                Some("sensenova".into()),
+                Some("glm-5.3".into()),
+                Some("seventh7266".into()),
+                Some("max".into())
+            ]
         );
     }
 }

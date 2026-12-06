@@ -17,7 +17,10 @@ error_max_chars = 0
 # suffix, so you can word a field however you like.
 #
 # Fields: phase, kind, provider, model, bytes, tok, attempt, fallback,
-# ttft, tps, total, error.
+# ttft, tps, total, error — and the feed's wider ones: account (the
+# account or key that answered), seatUser, wire, upstream, effort, tier,
+# restWhy, restUntil, inTok, outTok, cacheRead, cacheWrite, group, rule,
+# client.
 #
 # The style is read with the rest of this file when the daemon (re)connects;
 # `magpie-status restart` applies a change at once.

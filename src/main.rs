@@ -47,7 +47,9 @@ fn main() -> ExitCode {
                 eprintln!(
                     "usage: magpie-status fields <field,field,… | {{field}}/{{field}}…>\n\n\
                            fields: phase, kind, provider, model, bytes, tok, attempt, fallback,\n\
-                           ttft, tps, total, error, placeholder"
+                           ttft, tps, total, error, placeholder, account, seatUser, wire,\n\
+                           upstream, effort, tier, restWhy, restUntil, inTok, outTok,\n\
+                           cacheRead, cacheWrite, group, rule, client"
                 );
                 ExitCode::FAILURE
             } else {
