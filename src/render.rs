@@ -519,10 +519,10 @@ impl Route {
             Field::Tier if !self.tier.is_empty() => self.tier.clone(),
             Field::RestWhy if !self.rest_why.is_empty() => self.rest_why.clone(),
             Field::RestUntil if !self.rest_until.is_empty() => self.rest_until.clone(),
-            Field::InTok if self.in_tok > 0 => self.in_tok.to_string(),
-            Field::OutTok if self.out_tok > 0 => self.out_tok.to_string(),
-            Field::CacheRead if self.cache_read_tok > 0 => self.cache_read_tok.to_string(),
-            Field::CacheWrite if self.cache_write_tok > 0 => self.cache_write_tok.to_string(),
+            Field::InTok if self.in_tok > 0 => fmt_tok(self.in_tok),
+            Field::OutTok if self.out_tok > 0 => fmt_tok(self.out_tok),
+            Field::CacheRead if self.cache_read_tok > 0 => fmt_tok(self.cache_read_tok),
+            Field::CacheWrite if self.cache_write_tok > 0 => fmt_tok(self.cache_write_tok),
             Field::Group if !self.group.is_empty() => self.group.clone(),
             Field::Rule if self.rule > 0 => self.rule.to_string(),
             Field::Client if !self.client.is_empty() => self.client.clone(),
@@ -579,6 +579,29 @@ fn truncate(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max).collect();
     out.push('…');
     out
+}
+
+/// A counted token figure (a try's actuals, once done): its own number
+/// below a thousand, then k to one decimal with the trailing zero
+/// dropped (7.2k, 284k, 1.2M) — a count stays a count, only shortened.
+fn fmt_tok(n: i64) -> String {
+    if n < 1000 {
+        return n.to_string();
+    }
+    if n < 1_000_000 {
+        let tenths = (n * 10 + 500) / 1000;
+        return if tenths % 10 == 0 {
+            format!("{}k", tenths / 10)
+        } else {
+            format!("{}.{}k", tenths / 10, tenths % 10)
+        };
+    }
+    let tenths = (n + 50_000) / 100_000;
+    if tenths % 10 == 0 {
+        format!("{}M", tenths / 10)
+    } else {
+        format!("{}.{}M", tenths / 10, tenths % 10)
+    }
 }
 
 /// The byte count in its largest unit: whole B below a KiB, KB below a
@@ -1086,6 +1109,20 @@ mod tests {
     }
 
     #[test]
+    fn counted_tokens_read_k_or_m_past_a_thousand() {
+        let f = |n: i64| fmt_tok(n);
+        assert_eq!(f(0), "0");
+        assert_eq!(f(999), "999");
+        assert_eq!(f(1000), "1k");
+        assert_eq!(f(1499), "1.5k");
+        assert_eq!(f(1501), "1.5k");
+        assert_eq!(f(280896), "280.9k");
+        assert_eq!(f(999999), "1000k"); // a count stays in k until a million
+        assert_eq!(f(1_000_000), "1M");
+        assert_eq!(f(1_234_567), "1.2M");
+    }
+
+    #[test]
     fn a_done_event_reads_the_seats_account_and_the_try_actuals() {
         // the feed's own bytes for a finished request after the
         // account/fallback patch: the seat's account in the ledger's
@@ -1109,7 +1146,7 @@ mod tests {
         assert_eq!(v(Field::RestUntil).as_deref(), Some("2026-12-06T05:23:29Z"));
         assert_eq!(v(Field::InTok).as_deref(), Some("306"));
         assert_eq!(v(Field::OutTok).as_deref(), Some("188"));
-        assert_eq!(v(Field::CacheRead).as_deref(), Some("280896"));
+        assert_eq!(v(Field::CacheRead).as_deref(), Some("280.9k"));
         assert_eq!(v(Field::CacheWrite), None); // 0: not counted, not shown
         assert_eq!(v(Field::Wire).as_deref(), Some("claude-opus-5-5-1017"));
         assert_eq!(v(Field::Upstream).as_deref(), Some("vendor-x"));
