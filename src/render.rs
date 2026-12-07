@@ -305,6 +305,9 @@ impl<'de> Deserialize<'de> for Style {
             suffix: Option<String>,
         }
 
+        // the config's keys are the fields' names as the feed spells
+        // them (camelCase), so a field with a snake_case Rust name says
+        // so; cacheRead/cacheWrite carry no tok suffix in the config
         #[derive(Default, Deserialize)]
         #[serde(default)]
         struct Raw {
@@ -322,16 +325,23 @@ impl<'de> Deserialize<'de> for Style {
             total: Option<RawPart>,
             error: Option<RawPart>,
             account: Option<RawPart>,
+            #[serde(rename = "seatUser")]
             seat_user: Option<RawPart>,
             wire: Option<RawPart>,
             upstream: Option<RawPart>,
             effort: Option<RawPart>,
             tier: Option<RawPart>,
+            #[serde(rename = "restWhy")]
             rest_why: Option<RawPart>,
+            #[serde(rename = "restUntil")]
             rest_until: Option<RawPart>,
+            #[serde(rename = "inTok")]
             in_tok: Option<RawPart>,
+            #[serde(rename = "outTok")]
             out_tok: Option<RawPart>,
+            #[serde(rename = "cacheRead")]
             cache_read_tok: Option<RawPart>,
+            #[serde(rename = "cacheWrite")]
             cache_write_tok: Option<RawPart>,
             group: Option<RawPart>,
             rule: Option<RawPart>,
@@ -1106,6 +1116,29 @@ mod tests {
                  {ICON_TTFT} 2.9s {ICON_TPS} 118 tok/s"
             )
         );
+    }
+
+    #[test]
+    fn the_camel_case_config_keys_dress_their_fields() {
+        // [style.inTok] etc. are spelled the feed's way; serde must not
+        // let them fall to the floor for a Rust name's underscore
+        let raw = r#"
+inTok = { prefix = " in ", suffix = "" }
+outTok = { prefix = " out ", suffix = "" }
+cacheRead = { prefix = " cr ", suffix = "" }
+cacheWrite = { prefix = " cw ", suffix = "" }
+seatUser = { prefix = " su ", suffix = "" }
+restWhy = { prefix = " rw ", suffix = "" }
+restUntil = { prefix = " ru ", suffix = "" }
+"#;
+        let style: Style = toml::from_str(raw).unwrap();
+        assert_eq!(style.in_tok.prefix, " in ");
+        assert_eq!(style.out_tok.prefix, " out ");
+        assert_eq!(style.cache_read_tok.prefix, " cr ");
+        assert_eq!(style.cache_write_tok.prefix, " cw ");
+        assert_eq!(style.seat_user.prefix, " su ");
+        assert_eq!(style.rest_why.prefix, " rw ");
+        assert_eq!(style.rest_until.prefix, " ru ");
     }
 
     #[test]
