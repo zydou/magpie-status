@@ -228,14 +228,16 @@ const FIRST_WAIT: Duration = Duration::from_secs(4);
 ///
 /// `fields` (Some) narrows the answer. A bare name list reads those
 /// fields dressed as the style dresses them on the whole line — each
-/// its `[style.<field>]` prefix and suffix around its value —
-/// single-space joined; `placeholder` in the list is the session's
-/// greeting, answered while the session has no line and empty once it
-/// has one. A template — `{provider}/{model}` — reads exactly as
-/// written, each `{field}` its bare value (the template is its own
-/// wording, the style keeps out of it); the gateway's own numbers
-/// ({1d} … {90d}, `{placeholder}`) are filled from the same read the
-/// greeting takes, whether or not the session has a line.
+/// its `[style.<field>]` prefix and suffix around its value — with
+/// nothing between them: a separator is the user's to word (a prefix,
+/// a suffix, a template), never one the join adds; `placeholder` in
+/// the list is the session's greeting, answered while the session has
+/// no line and empty once it has one. A template —
+/// `{provider}/{model}` — reads exactly as written, each `{field}` its
+/// bare value (the template is its own wording, the style keeps out
+/// of it); the gateway's own numbers ({1d} … {90d}, `{placeholder}`)
+/// are filled from the same read the greeting takes, whether or not
+/// the session has a line.
 fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Option<&str>) -> String {
     let template = fields.and_then(parse_template);
     let bare_names = fields.map(parse_fields).filter(|l| !l.is_empty());
@@ -357,15 +359,17 @@ fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Optio
 
 /// A selection's text: each showing field's value dressed as the style
 /// dresses it on the whole line — its `[style.<field>]` prefix and
-/// suffix around it — single-space joined. A field that isn't showing
-/// drops out (dressing and all, as on the whole line), an unknown name
-/// never got in, and the placeholder is not a route's field to join.
+/// suffix around it — concatenated with nothing between them: the
+/// separator is the user's to put in a prefix or suffix (or a
+/// template's own characters), never one the join adds. A field that
+/// isn't showing drops out (dressing and all, as on the whole line),
+/// an unknown name never got in, and the placeholder is not a route's
+/// field to join.
 fn join_fields(list: &[Field], route: &Route, error_max_chars: usize, style: &Style) -> String {
     list.iter()
         .filter(|f| !matches!(f, Field::Placeholder))
         .filter_map(|f| route.value(*f, error_max_chars).map(|v| style.wrap(*f, &v)))
-        .collect::<Vec<_>>()
-        .join(" ")
+        .collect::<String>()
 }
 
 /// A template selection — `{provider}/{model}` — when the clause reads
@@ -501,9 +505,10 @@ pub fn line(session: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// The bare command's read narrowed to fields: their bare values,
-/// single-space joined. None when the daemon is gone or nothing of the
-/// selection is to say (no line yet, a field that isn't showing).
+/// The bare command's read narrowed to fields: their dressed values,
+/// concatenated with nothing between them. None when the daemon is
+/// gone or nothing of the selection is to say (no line yet, a field
+/// that isn't showing).
 pub fn fields_line(session: &str, fields: &str) -> Option<String> {
     let text = request(&format!("S {session} F {fields}"))?;
     (!text.is_empty()).then_some(text)
@@ -516,8 +521,8 @@ pub fn agent_line(session: &str, agent: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// One subagent's line narrowed to fields: their bare values,
-/// single-space joined. None as `agent_line`.
+/// One subagent's line narrowed to fields: their dressed values,
+/// concatenated with nothing between them. None as `agent_line`.
 pub fn agent_fields_line(session: &str, agent: &str, fields: &str) -> Option<String> {
     let text = request(&format!("A {session} {agent} F {fields}"))?;
     (!text.is_empty()).then_some(text)
@@ -707,13 +712,14 @@ mod tests {
         assert_eq!(line("nope").as_deref(), Some("idle"));
         // a selection reads each named field dressed as the style
         // dresses it on the whole line — the shipped parts around the
-        // values, single-space joined. A field that isn't showing drops
-        // from the join, dressing and all.
+        // values, concatenated with nothing between them (a separator
+        // is the user's to word, never the join's). A field that isn't
+        // showing drops from the join, dressing and all.
         assert_eq!(
             fields_line("s1", "phase,provider,model,bytes,tok").as_deref(),
             Some(
                 format!(
-                    "responding : p /m  {} 123 B  ≈ 50 tok",
+                    "responding: p/m {} 123 B ≈ 50 tok",
                     crate::render::ICON_BYTES
                 )
                 .as_str()
@@ -771,7 +777,7 @@ mod tests {
         // the subagent style its line takes
         assert_eq!(
             agent_fields_line("s1", "a1", "phase,bytes").as_deref(),
-            Some(format!("done  {} 456 B", crate::render::ICON_BYTES).as_str())
+            Some(format!("done {} 456 B", crate::render::ICON_BYTES).as_str())
         );
         assert_eq!(
             agent_fields_line("s1", "a1", "{phase} ({bytes})").as_deref(),

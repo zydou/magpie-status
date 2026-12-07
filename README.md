@@ -190,10 +190,11 @@ responding 12.1 KB
 
 ## fields：每个字段一个状态项
 
-`magpie-status fields <字段,字段,…>` 读同一行、只取那些字段：每个字段**按 `[style.<字段>]` 的 prefix/suffix 装扮**、单空格连接——和裸命令整行用的同一份装扮，改一处两处都变。整行装扮版来自裸命令（无参数），stdin 和 daemon 都一样。子代理行的选择按 `[subagent]` 表装扮。
+`magpie-status fields <字段,字段,…>` 读同一行、只取那些字段：每个字段**按 `[style.<字段>]` 的 prefix/suffix 装扮**，然后直接拼接——**连接处不加任何字符**，分隔符由你在前后缀（或模板）里自己写。装扮和裸命令整行是同一份，改一处两处都变。整行装扮版来自裸命令（无参数），stdin 和 daemon 都一样。子代理行的选择按 `[subagent]` 表装扮。
 
 ```sh
-# 出厂装扮下（bytes 前缀 " 󰳿 "、tok 前后缀 " ≈ " / " tok"）：
+# 出厂装扮下（provider 前缀 ": "、model 前缀 "/"、bytes 前缀 " 󰳿 "
+# 自带空格，tok 前后缀 " ≈ " / " tok"）：
 magpie-status fields phase,provider,model,bytes,tok
 # responding: anthropic/claude-opus-5-5 󰳿 12.1 KB ≈ 234 tok
 magpie-status fields placeholder
@@ -204,7 +205,7 @@ magpie-status fields placeholder
 - 列表里的 `placeholder` 是会话的问候：还没有请求时它就是整个答案（裸命令会给的同一个模板），有行之后读作空；
 - 不认识的名字被丢弃；上面[字段清单](#字段清单)里的全部字段都可用。
 
-想要纯裸值（让状态栏程序自己措辞）：给字段配上空前缀后缀（`[style.bytes] prefix = ""`），或直接用模板（见下）。
+想要纯裸值（让状态栏程序自己措辞）：给字段配上空前缀后缀（`[style.bytes] prefix = ""`），或直接用模板（见下）。注意出厂前后缀自带空格（如 bytes 的 `" 󰳿 "`）——你自己的配置想要字段间有空格，就把空格写进前后缀（`[style.model] prefix = " /"`），连接处不会替你加。
 
 选择也可以是一个**模板**——`{provider}/{model}`——每个 `{field}` 是该字段的裸值，其余字符原样输出：
 
@@ -288,7 +289,7 @@ cargo test && cargo clippy --all-targets && cargo build --release
 ```text
 (无参数)   状态栏的读取：本会话装扮好的整行（order/prefix/suffix 版），来自 daemon；
            stdin 没有会话 id 时什么都不输出
-fields     同一读取，只取命名的字段：装扮值单空格连接，或模板
+fields     同一读取，只取命名的字段：装扮值直接拼接，或模板
 daemon     前台跑 SSE feed（开发用）
 ensure     daemon 没在跑就启动（看门狗的路径）
 stop       停掉在跑的 daemon

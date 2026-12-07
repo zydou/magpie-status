@@ -40,7 +40,7 @@ Data flows one way: gateway SSE events → `feed.rs` (track) → `State.sessions
 - `config.rs` — `request_of` also parses the stdin JSON: session id, and the subagent's task id when `tasks` has exactly one. Config is re-read every daemon cycle; the render path never reads config.toml (user requirement — 1 s reads must not touch disk).
 - `sse.rs` — thin ureq wrappers. Stream agent sets only connect/response timeouts, never a body/global timeout (heartbeats are 15 s apart and would be killed).
 
-`fields` selection semantics (in `ipc.rs`): plain comma list → bare values, single-space joined, not-showing fields dropped from the join; template (a clause containing `{`…`}`) → each `{field}` its bare value, everything else literal, not-showing → empty variable, unknown name stays written, `{placeholder}`/`{1d}`…`{90d}` filled from the usage read.
+`fields` selection semantics (in `ipc.rs`): plain comma list → values dressed by `[style.<field>]` prefix/suffix (subagent selections take `[subagent]`), concatenated with nothing between them — a separator is the user's to write in a prefix/suffix, never the join's; not-showing fields dropped from the join; template (a clause containing `{`…`}`) → each `{field}` its bare value, everything else literal, not-showing → empty variable, unknown name stays written, `{placeholder}`/`{1d}`…`{90d}` filled from the usage read.
 
 ## Conventions
 
