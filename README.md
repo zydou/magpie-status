@@ -2,8 +2,8 @@
 
 magpie 网关的路由状态，实时显示在状态栏上——一个 Rust 二进制，两种形态：
 
-- **裸命令**（无参数）：状态栏的前台命令。Claude Code 的状态 JSON 从 stdin 进来，向 daemon 查询本会话的一行状态，输出到 stdout。一次 socket 连接，不碰文件、不上网络：2 毫秒以内。
-- **`daemon`**：持有到网关 `/v1/magpie/route-events` 的一条 SSE 连接，把每个会话的行保存在内存里，通过 **Unix socket**（Linux 是抽象名，macOS 是 `$TMPDIR` 下的 socket 文件——见[平台](#平台)）应答裸命令。裸命令发现 daemon 死了会自行拉起——状态栏每秒一次的调用本身就是看门狗。
+- **裸命令**（无参数）：状态栏的前台命令。状态栏程序的 JSON 状态从 stdin 进来（带着 `session_id`；Claude Code 的 statusline 输入即此形状），向 daemon 查询本会话的一行状态，输出到 stdout。一次 socket 连接，不碰文件、不上网络：2 毫秒以内。
+- **`daemon`**：持有到网关 `/v1/magpie/route-events` 的一条 SSE 连接，把每个会话的行保存在内存里，通过 **Unix socket**（Linux 是抽象名，macOS 是 `$TMPDIR` 下的 socket 文件——见[平台](#平台)）应答裸命令。裸命令发现 daemon 死了会自行拉起——状态栏的反复调用本身就是看门狗。
 
 任何数据都不落盘。状态只活在 daemon 的内存里；进程间通道是 Unix socket，Linux 上是内核里的一个抽象名（无路径、无文件），macOS 上是用户私有 `$TMPDIR` 里的 socket 文件。`connect` 就是存活探针，而且只应答本 uid 的进程（Linux `SO_PEERCRED`，macOS `LOCAL_PEERCRED`）。
 
@@ -190,7 +190,7 @@ responding 12.1 KB
 
 ## fields：每个字段一个状态项
 
-`magpie-status fields <字段,字段,…>` 读同一行、只取那些字段：每个字段**按 `[style.<字段>]` 的 prefix/suffix 装扮**、单空格连接——和裸命令整行用的同一份装扮，改一处两处都变。整行装扮版来自裸命令（无参数），stdin 和 daemon 都一样。子代理行（`subagentStatusLine` 传来的）按 `[subagent]` 表装扮。
+`magpie-status fields <字段,字段,…>` 读同一行、只取那些字段：每个字段**按 `[style.<字段>]` 的 prefix/suffix 装扮**、单空格连接——和裸命令整行用的同一份装扮，改一处两处都变。整行装扮版来自裸命令（无参数），stdin 和 daemon 都一样。子代理行的选择按 `[subagent]` 表装扮。
 
 ```sh
 # 出厂装扮下（bytes 前缀 " 󰳿 "、tok 前后缀 " ≈ " / " tok"）：
@@ -204,7 +204,7 @@ magpie-status fields placeholder
 - 列表里的 `placeholder` 是会话的问候：还没有请求时它就是整个答案（裸命令会给的同一个模板），有行之后读作空；
 - 不认识的名字被丢弃；上面[字段清单](#字段清单)里的全部字段都可用。
 
-想要纯裸值（ccline 自己措辞的形态）：给字段配上空前缀后缀（`[style.bytes] prefix = ""`），或直接用模板（见下）。
+想要纯裸值（让状态栏程序自己措辞）：给字段配上空前缀后缀（`[style.bytes] prefix = ""`），或直接用模板（见下）。
 
 选择也可以是一个**模板**——`{provider}/{model}`——每个 `{field}` 是该字段的裸值，其余字符原样输出：
 
@@ -219,11 +219,11 @@ magpie-status fields '{provider}/{model} ({account})'  # anthropic/claude-opus-5
 - 未闭合的 `{` 到行尾都是字面文字；
 - 网关自己的数字（`{1d}`……`{90d}`、`{placeholder}`）在有行时也能用，来自问候同一个读取。
 
-ccline 配置让多个 `cmd` 指标指向同一个命令、各带各的 `fields` 参数，就给每个状态项自己的颜色（缓存按整条命令字符串区分，互不共享）。措辞现在两边都能放：magpie-status 的 prefix/suffix（列表模式也生效）或 ccline 的 `format`——选一边，别两边都写，否则会叠两层（`163 tok` 再被 `format = "{out} tok"` 包成 `163 tok tok`）。给每个指标 `cache_s = 0` 保持实时。
+一个状态栏要给每个字段自己的颜色和图标，就把同一命令配成多个调用、各带各的 `fields` 参数——每次调用的输出各自独立，互不影响。措辞放在哪边自己选：magpie-status 的 prefix/suffix（列表模式也生效），或状态栏程序自己的格式化——选一边就好，两边都写会叠两层（`≈ 163 tok` 再被格式化包一层 `≈ 163 tok tok`）。
 
 ## 子代理行
 
-Claude Code 在每个运行中的后台代理下面画一行（`subagentStatusLine`），同一条命令也服务它们。daemon 在会话自己的行旁边给每个子代理存一行：子代理的行只跟随子代理自己的请求，主会话的行只跟随对话本身的回合。ccline 给每个任务的行单独传它的任务、各存各的缓存，多个运行中的子代理互不串行。给子代理的 `cmd` `cache_s = 0`（ccline 默认 10 s）保持实时。
+请求是子代理发的时，行也跟着分开：daemon 在会话自己的行旁边给每个子代理存一行——子代理的行只跟随子代理自己的请求，主会话的行只跟随对话本身的回合。子代理由 stdin 里的 `tasks[0].id` 认出（恰好一个任务时），多个运行中的子代理互不串行。
 
 子代理行用独立的样式表 `[subagent]`，和 `[style]` 一样的 order / prefix / suffix 形状——不写进 order 的字段不显示：
 
@@ -253,7 +253,7 @@ $EDITOR ~/.config/magpie-status/config.toml
 magpie-status ensure    # 启动 daemon
 ```
 
-feed 是只读 key 的地盘：这个 key 花不了钱、够不到模型。ccline 配置（`~/.claude/ccline/config.toml`）里的 `cmd` 指标照旧——裸命令读 stdin、打印行。同一命令也是 `subagent` 行的 `cmd`；`subagentStatusLine` 指向 ccline 时，每个运行中的子代理有自己的行。
+feed 是只读 key 的地盘：这个 key 花不了钱、够不到模型。把状态栏程序的自定义命令指到这个二进制：裸命令读 stdin、打印行，任何能跑外部命令的状态栏都能用。
 
 行只活在 daemon 的内存里，所以 daemon 重启（升级、崩溃、重启机器）会丢掉所有会话的 `done`/`dropped` 行：每个窗口读 `placeholder`，直到那个会话发出下一个请求。重连时拿的 snapshot 只说此刻在跑的请求，所以找不回已完成的行——这是设计，没有任何行写盘去活过重启。
 
