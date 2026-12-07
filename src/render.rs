@@ -163,6 +163,21 @@ pub struct Style {
     pub tps: Part,
     pub total: Part,
     pub error: Part,
+    pub account: Part,
+    pub seat_user: Part,
+    pub wire: Part,
+    pub upstream: Part,
+    pub effort: Part,
+    pub tier: Part,
+    pub rest_why: Part,
+    pub rest_until: Part,
+    pub in_tok: Part,
+    pub out_tok: Part,
+    pub cache_read_tok: Part,
+    pub cache_write_tok: Part,
+    pub group: Part,
+    pub rule: Part,
+    pub client: Part,
     /// The placeholder's template, as `[style.placeholder] template` —
     /// None until a config names one, then the placeholder is this style's
     /// greeting and no other. `[subagent]` leaves it None: a subagent
@@ -172,9 +187,9 @@ pub struct Style {
 
 impl Style {
     /// One field's dressed value, whatever the field: the part the style
-    /// keeps for it, wrapped around the value. A field with no part of
-    /// its own — the feed's wider ones — reads as its bare value, the
-    /// same on a whole line's `order` and a `fields` list.
+    /// keeps for it, wrapped around the value. Every field the feed has
+    /// a part — the wider ones' defaults are empty, so they read bare
+    /// until a config dresses them.
     pub fn wrap(&self, field: Field, value: &str) -> String {
         let part = match field {
             Field::Phase => &self.phase,
@@ -189,7 +204,22 @@ impl Style {
             Field::Tps => &self.tps,
             Field::Total => &self.total,
             Field::Error => &self.error,
-            _ => &NONE,
+            Field::Account => &self.account,
+            Field::SeatUser => &self.seat_user,
+            Field::Wire => &self.wire,
+            Field::Upstream => &self.upstream,
+            Field::Effort => &self.effort,
+            Field::Tier => &self.tier,
+            Field::RestWhy => &self.rest_why,
+            Field::RestUntil => &self.rest_until,
+            Field::InTok => &self.in_tok,
+            Field::OutTok => &self.out_tok,
+            Field::CacheRead => &self.cache_read_tok,
+            Field::CacheWrite => &self.cache_write_tok,
+            Field::Group => &self.group,
+            Field::Rule => &self.rule,
+            Field::Client => &self.client,
+            Field::Placeholder => &NONE,
         };
         part.wrap(value)
     }
@@ -240,6 +270,22 @@ impl Default for Style {
             tps: Part::new(format!(" {ICON_TPS} "), " tok/s"),
             total: Part::new(format!(" {ICON_TOTAL} "), ""),
             error: Part::new(" · error: ", ""),
+            // the wider fields: bare until a config dresses them
+            account: Part::default(),
+            seat_user: Part::default(),
+            wire: Part::default(),
+            upstream: Part::default(),
+            effort: Part::default(),
+            tier: Part::default(),
+            rest_why: Part::default(),
+            rest_until: Part::default(),
+            in_tok: Part::default(),
+            out_tok: Part::default(),
+            cache_read_tok: Part::default(),
+            cache_write_tok: Part::default(),
+            group: Part::default(),
+            rule: Part::default(),
+            client: Part::default(),
             placeholder: None,
         }
     }
@@ -275,6 +321,21 @@ impl<'de> Deserialize<'de> for Style {
             tps: Option<RawPart>,
             total: Option<RawPart>,
             error: Option<RawPart>,
+            account: Option<RawPart>,
+            seat_user: Option<RawPart>,
+            wire: Option<RawPart>,
+            upstream: Option<RawPart>,
+            effort: Option<RawPart>,
+            tier: Option<RawPart>,
+            rest_why: Option<RawPart>,
+            rest_until: Option<RawPart>,
+            in_tok: Option<RawPart>,
+            out_tok: Option<RawPart>,
+            cache_read_tok: Option<RawPart>,
+            cache_write_tok: Option<RawPart>,
+            group: Option<RawPart>,
+            rule: Option<RawPart>,
+            client: Option<RawPart>,
             /// The greeting's own key, not a dressing: `[style.placeholder]
             /// template = "…"`. No prefix/suffix here — the placeholder is
             /// whole text, not a wrapped value.
@@ -314,6 +375,21 @@ impl<'de> Deserialize<'de> for Style {
             tps: merge(base.tps, raw.tps),
             total: merge(base.total, raw.total),
             error: merge(base.error, raw.error),
+            account: merge(base.account, raw.account),
+            seat_user: merge(base.seat_user, raw.seat_user),
+            wire: merge(base.wire, raw.wire),
+            upstream: merge(base.upstream, raw.upstream),
+            effort: merge(base.effort, raw.effort),
+            tier: merge(base.tier, raw.tier),
+            rest_why: merge(base.rest_why, raw.rest_why),
+            rest_until: merge(base.rest_until, raw.rest_until),
+            in_tok: merge(base.in_tok, raw.in_tok),
+            out_tok: merge(base.out_tok, raw.out_tok),
+            cache_read_tok: merge(base.cache_read_tok, raw.cache_read_tok),
+            cache_write_tok: merge(base.cache_write_tok, raw.cache_write_tok),
+            group: merge(base.group, raw.group),
+            rule: merge(base.rule, raw.rule),
+            client: merge(base.client, raw.client),
             placeholder: raw.placeholder.and_then(|p| p.template),
         })
     }
@@ -889,7 +965,7 @@ mod tests {
             tps: Part::new(" r=", "R"),
             total: Part::new(" e=", ""),
             error: Part::new(" !", ""),
-            placeholder: None,
+            ..Style::default()
         };
         assert_eq!(
             r.line(0, &style),
