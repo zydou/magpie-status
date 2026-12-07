@@ -8,7 +8,7 @@
 //! second bind gets EADDRINUSE) and connecting is the liveness probe.
 
 use crate::config::Config;
-use crate::render::{Field, Route};
+use crate::render::{Field, Route, Style};
 use crate::status::{self, Status};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -227,13 +227,15 @@ const FIRST_WAIT: Duration = Duration::from_secs(4);
 /// that names no variable is its own text and reads nothing.
 ///
 /// `fields` (Some) narrows the answer. A bare name list reads those
-/// fields' values, single-space joined — the shape a status line that
-/// gives each field its own item asks for; `placeholder` in the list is
-/// the session's greeting, answered while the session has no line and
-/// empty once it has one. A template — `{provider}/{model}` — reads
-/// exactly as written, each `{field}` its value; the gateway's own
-/// numbers ({1d} … {90d}, `{placeholder}`) are filled from the same
-/// read the greeting takes, whether or not the session has a line.
+/// fields dressed as the style dresses them on the whole line — each
+/// its `[style.<field>]` prefix and suffix around its value —
+/// single-space joined; `placeholder` in the list is the session's
+/// greeting, answered while the session has no line and empty once it
+/// has one. A template — `{provider}/{model}` — reads exactly as
+/// written, each `{field}` its bare value (the template is its own
+/// wording, the style keeps out of it); the gateway's own numbers
+/// ({1d} … {90d}, `{placeholder}`) are filled from the same read the
+/// greeting takes, whether or not the session has a line.
 fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Option<&str>) -> String {
     let template = fields.and_then(parse_template);
     let bare_names = fields.map(parse_fields).filter(|l| !l.is_empty());
@@ -266,10 +268,18 @@ fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Optio
                         text
                     }
                 }
-                // a plain list reads each named field, single-space
+                // a plain list reads each named field dressed as the
+                // style dresses it on the whole line, single-space
                 // joined; the greeting in it is only what a session with
                 // no line yet reads
-                (None, Some(list)) => join_fields(list, route, st.cfg.error_max_chars),
+                (None, Some(list)) => {
+                    let style = if agent.is_empty() {
+                        &st.cfg.style
+                    } else {
+                        &st.cfg.subagent
+                    };
+                    join_fields(list, route, st.cfg.error_max_chars, style)
+                }
                 (None, None) => {
                     let style = if agent.is_empty() {
                         &st.cfg.style
@@ -345,13 +355,15 @@ fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Optio
     }
 }
 
-/// A selection's text: each showing field's bare value, single-space
-/// joined. A field that isn't showing drops out, an unknown name never
-/// got in, and the placeholder is not a route's field to join.
-fn join_fields(list: &[Field], route: &Route, error_max_chars: usize) -> String {
+/// A selection's text: each showing field's value dressed as the style
+/// dresses it on the whole line — its `[style.<field>]` prefix and
+/// suffix around it — single-space joined. A field that isn't showing
+/// drops out (dressing and all, as on the whole line), an unknown name
+/// never got in, and the placeholder is not a route's field to join.
+fn join_fields(list: &[Field], route: &Route, error_max_chars: usize, style: &Style) -> String {
     list.iter()
         .filter(|f| !matches!(f, Field::Placeholder))
-        .filter_map(|f| route.value(*f, error_max_chars))
+        .filter_map(|f| route.value(*f, error_max_chars).map(|v| style.wrap(*f, &v)))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -693,12 +705,19 @@ mod tests {
         // template names no variable, so it is its own text whatever the
         // read answered (it goes to gw.example and fails here).
         assert_eq!(line("nope").as_deref(), Some("idle"));
-        // a selection reads bare values, single-space joined, no dressing
-        // — the shape a status line that gives each field its own item
-        // asks for. A field that isn't showing drops from the join.
+        // a selection reads each named field dressed as the style
+        // dresses it on the whole line — the shipped parts around the
+        // values, single-space joined. A field that isn't showing drops
+        // from the join, dressing and all.
         assert_eq!(
             fields_line("s1", "phase,provider,model,bytes,tok").as_deref(),
-            Some("responding p m 123 B 50")
+            Some(
+                format!(
+                    "responding : p /m  {} 123 B  ≈ 50 tok",
+                    crate::render::ICON_BYTES
+                )
+                .as_str()
+            )
         );
         // attempt (1) and total (no ms) aren't showing: dropped, not
         // zeroed
@@ -748,10 +767,11 @@ mod tests {
         // session with no line
         assert_eq!(fields_line("nope", "phase").as_deref(), None);
         assert_eq!(fields_line("nope", "{phase}").as_deref(), None);
-        // a subagent's selection is its own line's fields
+        // a subagent's selection is its own line's fields, dressed by
+        // the subagent style its line takes
         assert_eq!(
             agent_fields_line("s1", "a1", "phase,bytes").as_deref(),
-            Some("done 456 B")
+            Some(format!("done  {} 456 B", crate::render::ICON_BYTES).as_str())
         );
         assert_eq!(
             agent_fields_line("s1", "a1", "{phase} ({bytes})").as_deref(),

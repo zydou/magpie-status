@@ -66,6 +66,13 @@ impl Default for Part {
     }
 }
 
+/// The dressing of a field the style keeps no part for: none, so the
+/// value reads bare wherever it shows.
+const NONE: Part = Part {
+    prefix: String::new(),
+    suffix: String::new(),
+};
+
 /// A field of the line, by its config name (`order = ["provider", "model",
 /// "bytes", ...]`). The full list: phase, kind, provider, model, bytes,
 /// tok, attempt, fallback, ttft, tps, total, error, placeholder. The last
@@ -164,6 +171,29 @@ pub struct Style {
 }
 
 impl Style {
+    /// One field's dressed value, whatever the field: the part the style
+    /// keeps for it, wrapped around the value. A field with no part of
+    /// its own — the feed's wider ones — reads as its bare value, the
+    /// same on a whole line's `order` and a `fields` list.
+    pub fn wrap(&self, field: Field, value: &str) -> String {
+        let part = match field {
+            Field::Phase => &self.phase,
+            Field::Kind => &self.kind,
+            Field::Provider => &self.provider,
+            Field::Model => &self.model,
+            Field::Bytes => &self.bytes,
+            Field::Tok => &self.tok,
+            Field::Attempt => &self.attempt,
+            Field::Fallback => &self.fallback,
+            Field::Ttft => &self.ttft,
+            Field::Tps => &self.tps,
+            Field::Total => &self.total,
+            Field::Error => &self.error,
+            _ => &NONE,
+        };
+        part.wrap(value)
+    }
+
     /// The shipped subagent look: what a subagent line needs while the
     /// subagent works — the phase, its reply's size and estimate, the
     /// rate, and a failure's text — not the session line's ledger.
@@ -381,25 +411,7 @@ impl Route {
         let mut text = String::new();
         for field in &style.order {
             if let Some(value) = self.value(*field, error_max_chars) {
-                match field {
-                    Field::Phase => text.push_str(&style.phase.wrap(&value)),
-                    Field::Kind => text.push_str(&style.kind.wrap(&value)),
-                    Field::Provider => text.push_str(&style.provider.wrap(&value)),
-                    Field::Model => text.push_str(&style.model.wrap(&value)),
-                    Field::Bytes => text.push_str(&style.bytes.wrap(&value)),
-                    Field::Tok => text.push_str(&style.tok.wrap(&value)),
-                    Field::Attempt => text.push_str(&style.attempt.wrap(&value)),
-                    Field::Fallback => text.push_str(&style.fallback.wrap(&value)),
-                    Field::Ttft => text.push_str(&style.ttft.wrap(&value)),
-                    Field::Tps => text.push_str(&style.tps.wrap(&value)),
-                    Field::Total => text.push_str(&style.total.wrap(&value)),
-                    Field::Error => text.push_str(&style.error.wrap(&value)),
-                    // the feed's wider fields have no dressing of their
-                    // own: they read as their bare values joined by the
-                    // line's own shape (a `fields` selection), so a
-                    // [style] order naming one shows it undressed
-                    _ => text.push_str(&value),
-                }
+                text.push_str(&style.wrap(*field, &value));
             }
         }
         text

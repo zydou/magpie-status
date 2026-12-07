@@ -190,16 +190,21 @@ responding 12.1 KB
 
 ## fields：每个字段一个状态项
 
-`magpie-status fields <字段,字段,…>` 读同一行、只取那些字段：**裸值**、单空格连接、不带装扮——给把每个字段摆成自己的状态项、单独配色和措辞的状态栏（ccline）。整行装扮版来自裸命令（无参数），stdin 和 daemon 都一样。
+`magpie-status fields <字段,字段,…>` 读同一行、只取那些字段：每个字段**按 `[style.<字段>]` 的 prefix/suffix 装扮**、单空格连接——和裸命令整行用的同一份装扮，改一处两处都变。整行装扮版来自裸命令（无参数），stdin 和 daemon 都一样。子代理行（`subagentStatusLine` 传来的）按 `[subagent]` 表装扮。
 
 ```sh
-magpie-status fields phase,provider,model   # responding anthropic claude-opus-5-5
-magpie-status fields placeholder           # magpie · 1d 188M Tokens $2.4 / 7d …
+# 出厂装扮下（bytes 前缀 " 󰳿 "、tok 前后缀 " ≈ " / " tok"）：
+magpie-status fields phase,provider,model,bytes,tok
+# responding: anthropic/claude-opus-5-5 󰳿 12.1 KB ≈ 234 tok
+magpie-status fields placeholder
+# magpie · 1d 188M Tokens $2.4 / 7d …
 ```
 
 - 不显示的字段从连接里丢弃，不是补零——状态项宁可空白也不出错；
 - 列表里的 `placeholder` 是会话的问候：还没有请求时它就是整个答案（裸命令会给的同一个模板），有行之后读作空；
 - 不认识的名字被丢弃；上面[字段清单](#字段清单)里的全部字段都可用。
+
+想要纯裸值（ccline 自己措辞的形态）：给字段配上空前缀后缀（`[style.bytes] prefix = ""`），或直接用模板（见下）。
 
 选择也可以是一个**模板**——`{provider}/{model}`——每个 `{field}` 是该字段的裸值，其余字符原样输出：
 
@@ -209,12 +214,12 @@ magpie-status fields '{phase}: {provider}/{model}'  # responding: anthropic/clau
 magpie-status fields '{provider}/{model} ({account})'  # anthropic/claude-opus-5-5 (seat-two)
 ```
 
-- 不显示的字段其变量为空——周围的文字保留，所以没有 model 时 `{provider}/{model}` 读作 `anthropic/`；
+- 模板里的 `{field}` 是**裸值**，不套装扮——模板本身就是你的措辞，`[style]` 不掺和；不显示的字段其变量为空——周围的文字保留，所以没有 model 时 `{provider}/{model}` 读作 `anthropic/`；
 - 不认识的名字原样保留（`{nope}` 明显是错的）；`{placeholder}` 是问候——会话没有行时整个应答，有了就为空；
 - 未闭合的 `{` 到行尾都是字面文字；
 - 网关自己的数字（`{1d}`……`{90d}`、`{placeholder}`）在有行时也能用，来自问候同一个读取。
 
-ccline 配置让多个 `cmd` 指标指向同一个命令、各带各的 `fields` 参数，就给每个状态项自己的颜色（缓存按整条命令字符串区分，互不共享）；`icon` 和措辞取代装扮版的前后缀。给每个指标 `cache_s = 0` 保持实时。
+ccline 配置让多个 `cmd` 指标指向同一个命令、各带各的 `fields` 参数，就给每个状态项自己的颜色（缓存按整条命令字符串区分，互不共享）。措辞现在两边都能放：magpie-status 的 prefix/suffix（列表模式也生效）或 ccline 的 `format`——选一边，别两边都写，否则会叠两层（`163 tok` 再被 `format = "{out} tok"` 包成 `163 tok tok`）。给每个指标 `cache_s = 0` 保持实时。
 
 ## 子代理行
 
@@ -283,7 +288,7 @@ cargo test && cargo clippy --all-targets && cargo build --release
 ```text
 (无参数)   状态栏的读取：本会话装扮好的整行（order/prefix/suffix 版），来自 daemon；
            stdin 没有会话 id 时什么都不输出
-fields     同一读取，只取命名的字段：裸值单空格连接，或模板
+fields     同一读取，只取命名的字段：装扮值单空格连接，或模板
 daemon     前台跑 SSE feed（开发用）
 ensure     daemon 没在跑就启动（看门狗的路径）
 stop       停掉在跑的 daemon
