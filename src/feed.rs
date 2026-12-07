@@ -169,6 +169,7 @@ fn track(sessions: &mut HashMap<String, HashMap<String, Session>>, r: &Route) {
         s.shown.insert(r.id.clone());
     }
     if r.phase == "done" || r.phase == "dropped" {
+        s.last_done = Some(r.clone());
         s.shown.remove(&r.id);
     }
 }
@@ -193,7 +194,7 @@ mod tests {
             .route
             .as_ref()
             .expect("a line")
-            .line(0, &Style::default())
+            .line(0, &Style::default(), None)
     }
 
     #[test]
@@ -372,7 +373,7 @@ mod tests {
         );
         let sub_line = sessions["s1"]["a1"].route.as_ref().unwrap();
         assert_eq!(
-            sub_line.line(0, &Style::subagent()),
+            sub_line.line(0, &Style::subagent(), None),
             format!("responding {ICON_BYTES} 400 B")
         );
         // another subagent has had nothing yet

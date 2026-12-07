@@ -492,11 +492,14 @@ impl Route {
     /// The line's text, the fields in `style.order`, each dressed by its
     /// `style` part. A field that isn't shown (an estimate still 0, no
     /// retry, no error) shows neither its prefix nor its suffix.
-    /// `error_max_chars` truncates the error text, 0 for none.
-    pub fn line(&self, error_max_chars: usize, style: &Style) -> String {
+    /// `error_max_chars` truncates the error text, 0 for none. A field
+    /// this route doesn't show may take it from `finished` — the last
+    /// route of the session that did — so a running request's line keeps
+    /// the previous reply's counted tokens and total while it streams.
+    pub fn line(&self, error_max_chars: usize, style: &Style, finished: Option<&Route>) -> String {
         let mut text = String::new();
         for field in &style.order {
-            if let Some(value) = self.value(*field, error_max_chars) {
+            if let Some(value) = self.value(*field, error_max_chars, finished) {
                 text.push_str(&style.wrap(*field, &value));
             }
         }
@@ -506,8 +509,37 @@ impl Route {
     /// One field's bare value, None when this route doesn't show the field
     /// (an estimate still 0, no retry, no error). The value carries no
     /// dressing — no prefix, no suffix, no unit — so a `fields` selection
-    /// reads it as its own status item, worded and colored there.
-    pub fn value(&self, field: Field, error_max_chars: usize) -> Option<String> {
+    /// reads it as its own status item, worded and colored there. A field
+    /// that only a finished request has — the counted tokens, the total —
+    /// falls to `finished` (the session's last done route) while this one
+    /// still streams, so the figures stay up until new ones replace them.
+    pub fn value(
+        &self,
+        field: Field,
+        error_max_chars: usize,
+        finished: Option<&Route>,
+    ) -> Option<String> {
+        // a field this running route can't show yet — the counted tokens,
+        // the total — borrows the session's last finished request's, so
+        // the figures stay up while the new one streams
+        if !matches!(
+            field,
+            Field::InTok | Field::OutTok | Field::CacheRead | Field::CacheWrite | Field::Total
+        ) || finished.is_none()
+        {
+            return self.value_own(field, error_max_chars);
+        }
+        match self.value_own(field, error_max_chars) {
+            Some(v) => Some(v),
+            None => match finished {
+                Some(r) => r.value_own(field, error_max_chars),
+                None => None,
+            },
+        }
+    }
+
+    /// The value as this route alone can tell it, no finished fallback.
+    fn value_own(&self, field: Field, error_max_chars: usize) -> Option<String> {
         Some(match field {
             Field::Phase => self.phase.clone(),
             Field::Kind if !self.kind.is_empty() => self.kind.clone(),
@@ -730,7 +762,7 @@ mod tests {
 
     /// The line under the shipped style.
     fn line(r: &Route, max: usize) -> String {
-        r.line(max, &Style::default())
+        r.line(max, &Style::default(), None)
     }
 
     #[test]
@@ -1001,7 +1033,7 @@ mod tests {
             ..Style::default()
         };
         assert_eq!(
-            r.line(0, &style),
+            r.line(0, &style, None),
             "<done>[compact] p!|mb=2 KB t=300T a=2A fallback f=1.5s r=120R e=4.0s"
         );
     }
@@ -1029,14 +1061,14 @@ mod tests {
             ..Style::default()
         };
         assert_eq!(
-            r.line(0, &style),
+            r.line(0, &style, None),
             format!(
                 " {ICON_TOTAL} 4.0s {ICON_TPS} 120 tok/s {ICON_TTFT} 1.5s ≈ 300 tok {ICON_BYTES} 2 KB: p/mdone"
             )
         );
         // a field left out of the order never shows
         style.order = vec![Field::Phase, Field::Bytes];
-        assert_eq!(r.line(0, &style), format!("done {ICON_BYTES} 2 KB"));
+        assert_eq!(r.line(0, &style, None), format!("done {ICON_BYTES} 2 KB"));
     }
 
     #[test]
@@ -1063,7 +1095,7 @@ mod tests {
         .unwrap();
         r.attempt = 2;
         assert_eq!(
-            r.line(0, &bare),
+            r.line(0, &bare, None),
             format!(
                 "done {ICON_BYTES} 0 B ≈ 300 2 {ICON_TTFT} 1.5s {ICON_TPS} 120 {ICON_TOTAL} 4.0s"
             )
@@ -1089,7 +1121,7 @@ mod tests {
         ] {
             *part = Part::new(mark, "]");
         }
-        let text = r.line(0, &style);
+        let text = r.line(0, &style, None);
         for mark in [
             "K[", "P[", "M[", "TOK[", "ATT[", "FB[", "TTFT[", "TPS[", "TOT[", "ERR[",
         ] {
@@ -1110,7 +1142,7 @@ mod tests {
         // 174 tokens over the 1.475 s between the ttft and the content's
         // last arrival
         assert_eq!(
-            r.line(0, &Style::default()),
+            r.line(0, &Style::default(), None),
             format!(
                 "responding: anthropic/claude-opus-5-5 {ICON_BYTES} 6 KB ≈ 174 tok \
                  {ICON_TTFT} 2.9s {ICON_TPS} 118 tok/s"
@@ -1142,6 +1174,49 @@ restUntil = { prefix = " ru ", suffix = "" }
     }
 
     #[test]
+    fn a_running_request_borrows_the_last_finished_figures() {
+        let mut r = Route {
+            phase: "responding".into(),
+            provider: "p".into(),
+            model: "m".into(),
+            bytes: 100,
+            est_tok: 20,
+            ttft_ms: 500,
+            time: "2026-12-07T03:00:00Z".into(),
+            ..Default::default()
+        };
+        let done = Route {
+            phase: "done".into(),
+            in_tok: 306,
+            out_tok: 188,
+            cache_read_tok: 280_896,
+            ms: 7786,
+            ..Default::default()
+        };
+        let v = |f: Field| r.value(f, 0, Some(&done));
+        // the counted figures and the total come from the finished route
+        assert_eq!(v(Field::InTok).as_deref(), Some("306"));
+        assert_eq!(v(Field::OutTok).as_deref(), Some("188"));
+        assert_eq!(v(Field::CacheRead).as_deref(), Some("280.9k"));
+        assert_eq!(v(Field::Total).as_deref(), Some("7.8s"));
+        // the running values stay the running route's own
+        assert_eq!(v(Field::Tok).as_deref(), Some("20"));
+        assert_eq!(v(Field::Bytes).as_deref(), Some("100 B"));
+        // with no finished route behind, the fields are simply absent
+        let v0 = |f: Field| r.value(f, 0, None);
+        assert_eq!(v0(Field::InTok), None);
+        assert_eq!(v0(Field::Total), None);
+        // a route that has finished shows its own figures, never the
+        // previous request's
+        r.phase = "done".into();
+        r.in_tok = 55;
+        r.ms = 4000;
+        let own = |f: Field| r.value(f, 0, Some(&done));
+        assert_eq!(own(Field::InTok).as_deref(), Some("55"));
+        assert_eq!(own(Field::Total).as_deref(), Some("4.0s"));
+    }
+
+    #[test]
     fn counted_tokens_read_k_or_m_past_a_thousand() {
         let f = |n: i64| fmt_tok(n);
         assert_eq!(f(0), "0");
@@ -1170,7 +1245,7 @@ restUntil = { prefix = " ru ", suffix = "" }
             "session":"s1","group":"my-group","rule":3,"client":"claude",
             "wire":"claude-opus-5-5-1017","upstream":"vendor-x","bytes":6155,"estTok":174}"#;
         let r: Route = serde_json::from_str(text).unwrap();
-        let v = |f: Field| r.value(f, 0);
+        let v = |f: Field| r.value(f, 0, None);
         assert_eq!(v(Field::Account).as_deref(), Some("seat-two"));
         assert_eq!(v(Field::SeatUser), None); // a key seat: no sign-in
         assert_eq!(v(Field::Effort).as_deref(), Some("max"));

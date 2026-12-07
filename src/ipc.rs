@@ -46,6 +46,11 @@ pub struct Session {
     /// The route the line renders, as it last came; None until one showed
     /// a reply or failed.
     pub route: Option<Route>,
+    /// The last route of this session that finished (`done`/`dropped`):
+    /// the counted tokens and total a running request's line borrows
+    /// while it streams, so the finished figures stay up until the new
+    /// request's own replace them. Memory only.
+    pub last_done: Option<Route>,
     /// Route ids that have shown a reply or a failure; theirs are the
     /// only lines — and the only retry lines — the session displays.
     pub shown: HashSet<String>,
@@ -248,11 +253,11 @@ fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Optio
     let mut usage_text = None;
     let placeholder = {
         let st = state.lock().unwrap();
-        if let Some(route) = st
+        if let Some((route, finished)) = st
             .sessions
             .get(session)
             .and_then(|m| m.get(agent))
-            .and_then(|s| s.route.as_ref())
+            .and_then(|s| s.route.as_ref().map(|r| (r, s.last_done.as_ref())))
         {
             match (&template, &bare_names) {
                 // a template reads exactly as written, each `{field}` its
@@ -262,7 +267,7 @@ fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Optio
                 // names one falls to the tail below for them, line or no
                 // line; a template that names none is its answer here
                 (Some(t), _) => {
-                    let text = render_template(t, route, st.cfg.error_max_chars);
+                    let text = render_template(t, route, st.cfg.error_max_chars, finished);
                     if names_usage(&text) {
                         usage_text = Some(text);
                         String::new() // filled by the tail below
@@ -280,7 +285,7 @@ fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Optio
                     } else {
                         &st.cfg.subagent
                     };
-                    join_fields(list, route, st.cfg.error_max_chars, style)
+                    join_fields(list, route, st.cfg.error_max_chars, style, finished)
                 }
                 (None, None) => {
                     let style = if agent.is_empty() {
@@ -288,7 +293,7 @@ fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Optio
                     } else {
                         &st.cfg.subagent
                     };
-                    route.line(st.cfg.error_max_chars, style)
+                    route.line(st.cfg.error_max_chars, style, finished)
                 }
             }
         } else if !agent.is_empty() {
@@ -365,10 +370,20 @@ fn line_for(state: &Arc<Mutex<State>>, session: &str, agent: &str, fields: Optio
 /// isn't showing drops out (dressing and all, as on the whole line),
 /// an unknown name never got in, and the placeholder is not a route's
 /// field to join.
-fn join_fields(list: &[Field], route: &Route, error_max_chars: usize, style: &Style) -> String {
+fn join_fields(
+    list: &[Field],
+    route: &Route,
+    error_max_chars: usize,
+    style: &Style,
+    finished: Option<&Route>,
+) -> String {
     list.iter()
         .filter(|f| !matches!(f, Field::Placeholder))
-        .filter_map(|f| route.value(*f, error_max_chars).map(|v| style.wrap(*f, &v)))
+        .filter_map(|f| {
+            route
+                .value(*f, error_max_chars, finished)
+                .map(|v| style.wrap(*f, &v))
+        })
         .collect::<String>()
 }
 
@@ -387,7 +402,12 @@ fn parse_template(clause: &str) -> Option<&str> {
 /// `{nope}` visibly wrong. The usage windows ({1d} … {90d}) and
 /// `{placeholder}` are the gateway's own numbers, not the route's:
 /// they are left for `fill_usage`, beside this function.
-fn render_template(t: &str, route: &Route, error_max_chars: usize) -> String {
+fn render_template(
+    t: &str,
+    route: &Route,
+    error_max_chars: usize,
+    finished: Option<&Route>,
+) -> String {
     let mut out = String::new();
     let mut rest = t;
     while let Some(open) = rest.find('{') {
@@ -400,7 +420,11 @@ fn render_template(t: &str, route: &Route, error_max_chars: usize) -> String {
         let name = &rest[open + 1..close];
         match parse_field(name) {
             Some(Field::Placeholder) => out.push_str("{placeholder}"), // fill_usage's
-            Some(field) => out.push_str(&route.value(field, error_max_chars).unwrap_or_default()),
+            Some(field) => out.push_str(
+                &route
+                    .value(field, error_max_chars, finished)
+                    .unwrap_or_default(),
+            ),
             None => out.push_str(&rest[open..=close]),
         }
         rest = &rest[close + 1..];
